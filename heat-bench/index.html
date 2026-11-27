@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Heat Bench — Practical Thermal Experiments</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="js/thermal.js"></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="titles">
+      <h1>Heat Bench</h1>
+      <p class="task">An open bench for heating, melting and boiling experiments. Start with an empty bench, add the apparatus you need, arrange it, connect the circuit and take your own measurements.</p>
+    </div>
+    <div class="controls">
+      <button id="btn-speed" type="button" aria-pressed="false" title="Run the experiment faster">Speed 1×</button>
+      <button id="btn-hint" type="button" aria-expanded="false">Hint</button>
+      <button id="btn-reset" type="button">Reset bench</button>
+    </div>
+  </header>
+
+  <nav id="toolbar" aria-label="Apparatus toolbar">
+    <div class="toolgroup">
+      <span class="group-label">Heat</span>
+      <button class="tbtn" type="button" data-add="immersion" title="Add another immersion heater">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7M5 9h6M6 12h4M4 2h8"/></svg>
+        Immersion heater
+      </button>
+      <button class="tbtn" type="button" data-add="coil" title="Add another coil heater"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v5c-5 0-5 2 0 2s5 2 0 2-5 2 0 2 5 2 0 2"/></svg>Coil heater</button>
+      <button class="tbtn" type="button" data-add="plate" title="Add another hot plate">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="10" width="12" height="3" rx="1"/><path d="M4 7c1-1 1-2 0-3M8 7c1-1 1-2 0-3M12 7c1-1 1-2 0-3"/></svg>
+        Hot plate
+      </button>
+    </div>
+
+    <div class="toolgroup">
+      <span class="group-label">Vessels</span>
+      <button class="tbtn" type="button" data-add="beaker" title="Add another glass beaker">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h8l-1 11H5L4 2Z"/><path d="M4.4 6h7.2"/></svg>
+        Beaker
+      </button>
+      <button class="tbtn" type="button" data-add="cup" title="Add another foam cup">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10l-1.4 10H4.4L3 3Z"/></svg>
+        Foam cup
+      </button>
+      <button class="tbtn" type="button" data-add="funnel" title="Add another filter funnel">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12L9 8v6H7V8L2 2Z"/></svg>
+        Filter funnel
+      </button>
+    </div>
+
+    <div class="toolgroup">
+      <span class="group-label">Electrical</span>
+      <button class="tbtn" type="button" data-add="supply" title="Add or select the power supply (one only)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M5 7h6M8 7v3"/></svg>
+        Power supply
+      </button>
+      <button class="tbtn" type="button" data-add="joulemeter" title="Add or select the joulemeter (one only)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 6h7M4.5 9h4"/></svg>
+        Joulemeter
+      </button>
+      <button class="tbtn" type="button" data-add="kwhmeter" title="Add or select the kWh meter (one only)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4 6h8M4 9h6"/></svg>kWh meter</button>
+    </div>
+
+    <div class="toolgroup">
+      <span class="group-label">Measure</span>
+      <button class="tbtn" type="button" data-add="thermometer" title="Add another thermometer">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V4a2 2 0 0 1 4 0v7a3.2 3.2 0 1 1-4 0Z"/><path d="M10 5v6"/></svg>
+        Thermometer
+      </button>
+      <button class="tbtn" type="button" data-add="balance" title="Add or select the balance (one only)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13h10M5 13V8h6v5M8 8V4M4 4h8"/></svg>
+        Balance
+      </button>
+      <button class="tbtn" type="button" data-add="timer" title="Add another timer">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8.5" r="5.5"/><path d="M8 5.5v3l2 1.5M6 2h4"/></svg>
+        Timer
+      </button>
+    </div>
+  </nav>
+
+  <main class="layout">
+    <section id="bench-wrap" aria-label="Laboratory bench">
+      <svg id="bench" viewBox="0 0 1500 760" preserveAspectRatio="xMidYMax meet" role="application" aria-label="Heat bench with draggable laboratory apparatus"></svg>
+      <div id="toast" role="status" aria-live="polite"></div>
+    </section>
+
+    <aside id="side">
+      <section class="panel" id="materials-panel">
+        <h2>Materials</h2>
+        <p class="target-line" id="material-target">Select a vessel or funnel first</p>
+
+        <div class="material-row">
+          <span class="material-label">Water</span>
+          <select id="water-temp" aria-label="Water temperature">
+            <option value="20" selected>20 °C</option>
+            <option value="0">0 °C</option>
+          </select>
+          <select id="water-amount" aria-label="Water mass">
+            <option value="50">50 g</option>
+            <option value="100" selected>100 g</option>
+            <option value="150">150 g</option>
+            <option value="200">200 g</option>
+          </select>
+          <button type="button" id="btn-add-water" class="material-add" disabled>Add</button>
+        </div>
+
+        <div class="material-row">
+          <span class="material-label">Ice cubes</span>
+          <select id="ice-temp" aria-label="Ice temperature">
+            <option value="0" selected>0 °C</option>
+            <option value="-18">−18 °C</option>
+          </select>
+          <select id="ice-amount" aria-label="Ice mass">
+            <option value="10">10 g</option>
+            <option value="20" selected>20 g</option>
+            <option value="30">30 g</option>
+            <option value="50">50 g</option>
+            <option value="100">100 g</option>
+            <option value="200">200 g</option>
+          </select>
+          <button type="button" id="btn-add-ice" class="material-add" disabled>Add</button>
+        </div>
+      </section>
+
+      <section class="panel" id="instruments-panel">
+        <h2>Instruments</h2>
+        <div id="pinned-list">
+          <p class="empty-note">Pin a thermometer or a meter to keep its reading in view.</p>
+        </div>
+      </section>
+
+      <section class="panel" id="selection-panel" hidden>
+        <h2 id="selection-title">Apparatus</h2>
+        <div id="selection-body"></div>
+      </section>
+
+      <details class="panel" id="ideas-panel">
+        <summary>Practical ideas</summary>
+        <ol>
+          <li>Weigh some water, heat it, and compare the energy supplied with the temperature rise.</li>
+          <li>Weigh ice in a funnel mounted on a beaker, then heat it and collect the meltwater.</li>
+          <li>At a steady boil, compare the energy supplied with the mass lost over the same interval.</li>
+        </ol>
+        <p class="note">Ideal model: no heat loss, no apparatus heat capacity, pure water at standard pressure. Choose your own quantities and methods.</p>
+      </details>
+    </aside>
+  </main>
+
+  <div id="hint-box" hidden></div>
+</body>
+</html>
