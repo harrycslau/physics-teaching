@@ -145,8 +145,8 @@ check(/aria-label="Zoom in"/.test(html) && /aria-label="Zoom out"/.test(html) &&
       /title="Zoom in \(\+\)"/.test(html) && /title="Zoom out \(\u2212\)"/.test(html),
       "0e. zoom buttons have accessible names and tooltips");
 check(/<b>\+ \/ \u2212<\/b> \u2013 Zoom/.test(html) && /360\u00b0 measurement overlay/.test(html) &&
-      /reflects light from either side/.test(html),
-      "0e. help documents zoom keys, protractor overlay, two-sided mirror");
+      /its hatched back stops light/.test(html),
+      "0e. help documents zoom keys, protractor overlay, absorbing mirror back");
 
 // 0f. new components in the factory & duplication switch
 check(/case 'mirror': comp = new PlaneMirror\(pos, 0\)/.test(html) &&
@@ -233,7 +233,7 @@ if (!m) throw new Error("main script block not found in index.html");
 var src = '"use strict";' + m[1] + "\n;globalThis.__api = {" +
   " app: app, get view(){ return view; }," +
   " createComponent: createComponent, drawSelectionOutline: drawSelectionOutline," +
-  " drawRays: drawRays, generateEmission: generateEmission, traceRay: traceRay," +
+  " SemicircularBlock: SemicircularBlock, Prism: Prism, RaySample: RaySample, drawRays: drawRays, generateEmission: generateEmission, traceRay: traceRay," +
   " hitTest: hitTest, onKeyDown: onKeyDown," +
   " selectComp: selectComp, lensLabel: lensLabel," +
   " get beamBuffer(){ return beamBuffer; }," +
@@ -424,7 +424,7 @@ beamCalls.forEach(function (c) {
   var mm = /rgba\([^)]*,([\d.]+)\)$/.exec(c.args[0]);
   if (mm) maxAlpha = Math.max(maxAlpha, parseFloat(mm[1]));
 });
-check(beamCalls.length === 64, "9. one accumulation stroke per sample (" + beamCalls.length + ")");
+check(beamCalls.length === contSamples.reduce(function count(n, r) { return n + r.segments.length + r.branches.reduce(count, 0); }, 0), "9. one accumulation stroke per traced segment (" + beamCalls.length + ")");
 check(maxAlpha > 0.09 && maxAlpha <= 0.28,
       "9. core alpha raised from legacy 0.03 to ~0.11 (max=" + maxAlpha + ")");
 var composites = finalCtx.calls.filter(function (c) { return !c.set && c.name === "drawImage"; });
@@ -454,8 +454,8 @@ var yComp = finalCtx2.calls.filter(function (c) { return c.set && c.name === "gl
 var yAlpha = finalCtx2.calls.filter(function (c) { return c.set && c.name === "strokeStyle"; });
 check(yComp.length === 3 && yComp.every(function (c) { return c.args[0] === "source-over"; }),
       "9b. yellow discrete rays keep source-over compositing");
-check(yAlpha.length === 3 && yAlpha.every(function (c) { return /,0\.85\)$/.test(c.args[0]); }),
-      "9b. yellow discrete ray alpha unchanged (0.85)");
+check(yAlpha.length === 3 && yAlpha.every(function (c) { return parseFloat(/,([\d.]+)\)$/.exec(c.args[0])[1]) <= 0.85; }),
+      "9b. yellow discrete opacity follows emission weight");
 globalThis.setSlit("none");
 
 // 9c. white-light continuous keeps spectral per-wavelength strokes
@@ -477,18 +477,18 @@ api.drawRays(finalCtx4, view, wDisc, true);
 var wComp = finalCtx4.calls.filter(function (c) { return c.set && c.name === "globalCompositeOperation"; });
 var wStroke = finalCtx4.calls.filter(function (c) { return c.set && c.name === "strokeStyle"; });
 var wStrokes = finalCtx4.calls.filter(function (c) { return !c.set && c.name === "stroke"; });
-check(wComp.length === 11 && wComp.every(function (c) { return c.args[0] === "lighter"; }),
+check(wComp.length === wStroke.length && wComp.every(function (c) { return c.args[0] === "lighter"; }),
       "9d. every white spectral layer drawn with 'lighter' compositing (red can no longer cover others)");
 var wAlphas = wStroke.map(function (c) { return parseFloat(/,([\d.]+)\)$/.exec(c.args[0])[1]); });
-check(wAlphas.every(function (a) { return a >= 0.10 && a <= 0.18; }),
+check(wAlphas.every(function (a) { return a > 0 && a <= 0.15; }),
       "9d. per-wavelength alpha reduced for additive blending (all = " + wAlphas[0] + ")");
-check(wStroke.length === 11 && wStrokes.length === 11,
-      "9d. one additive stroke per wavelength layer");
+check(wStroke.length > 11 && wStrokes.length === wStroke.length,
+      "9d. one additive stroke per wavelength segment including reflections");
 // Drawing order must not matter: same multiset of colors+alphas whether red
 // is drawn first or last.
 var last = wStroke[wStroke.length - 1].args[0], first = wStroke[0].args[0];
-check(/,0\.15\)$/.test(last) && /,0\.15\)$/.test(first) && first !== last,
-      "9d. first and last (violet/red) layers use identical alpha — no dominant final draw");
+check(wDisc.every(function (r) { return r.segments[0].weight === 1; }),
+      "9d. all incident spectral layers begin with equal power");
 // No slit restored afterwards; wide continuous white path untouched (9c).
 globalThis.setSlit("none");
 
@@ -612,6 +612,13 @@ check(mray3.path.some(function (p) { return Math.abs(p.x - 200) < 1e-6 && Math.a
       mray3.direction.y > 0.999,
       "11c. moved+rotated mirror reflects at its displayed position (dir " +
       mray3.direction.x.toFixed(3) + "," + mray3.direction.y.toFixed(3) + ")");
+// Same incident beam now reaches the hatched back after a half turn.
+mirrorComp.rot = 225 * Math.PI / 180;
+var backRay = api.generateEmission(api.app.raybox, false)[0];
+api.traceRay(backRay, [mirrorComp]);
+check(backRay.terminated && backRay.path.length === 2 && backRay.segments.length === 1 &&
+      backRay.branches.length === 0 && Math.abs(backRay.path[1].x - 200) < 1e-6,
+      "11d. back of rotated mirror stops ray at the surface without reflection or continuation");
 mirrorComp.pos = new C.Vec2(-40, 60); mirrorComp.rot = 0;   // park off-beam for later tests
 
 // 12. Protractor: ray-invisible, click-transparent interior, 1° markings
@@ -745,6 +752,66 @@ check(api.beamBuffer.width === 3600 && api.beamBuffer.height === 2400 &&
       "13. buffers recreated at dpr=3 device size after resize+zoom");
 globalThis.devicePixelRatio = 2; view.resize();
 protoComp.rot = 0;
+
+// 14. Fresnel physics through actual production tracing and rendering.
+var normalR = C.fresnelReflectance(new C.Vec2(1, 0), new C.Vec2(-1, 0), 1, 1.5);
+check(Math.abs(normalR.s - 0.04) < 1e-12 && Math.abs(normalR.p - 0.04) < 1e-12,
+      "14. normal-incidence glass reflects 4% of each polarization");
+var brewster = Math.atan(1.5);
+var br = C.fresnelReflectance(C.Vec2.fromAngle(brewster), new C.Vec2(-1, 0), 1, 1.5);
+check(br.p < 1e-24 && br.s > 0.1, "14. p reflection vanishes at Brewster angle");
+var tir = C.fresnelReflectance(C.Vec2.fromAngle(Math.PI / 3), new C.Vec2(-1, 0), 1.5, 1);
+check(tir.s === 1 && tir.p === 1, "14. total internal reflection retains all power");
+var fixtures = [new api.SemicircularBlock(new C.Vec2(0, 0), 0),
+                new api.Prism(new C.Vec2(0, 0), 0)];
+fixtures.forEach(function (comp) {
+  var r = comp.type === 'prism'
+    ? new api.RaySample(new C.Vec2(-120, 0), new C.Vec2(1, 0))
+    : new api.RaySample(new C.Vec2(0, -120), new C.Vec2(0, 1));
+  api.traceRay(r, [comp]);
+  check(r.branches.length >= 2, "14. " + comp.type + " reflects at entry and exit below critical angle");
+  var internal = r.branches[1];
+  check(internal.segments.length > 0 && internal.weight > 0 && internal.segments[0].weight < 0.5,
+        "14. " + comp.type + " weak internal reflection propagates to another surface");
+  check(comp.containsPoint(internal.segments[0].a.lerp(internal.segments[0].b, 0.5)),
+        "14. " + comp.type + " internal reflection travels back into glass");
+  var N = C.cauchyN(550), R = ((N - 1) / (N + 1)) ** 2;
+  check(Math.abs(r.segments[1].weight + r.branches[0].segments[0].weight - 1) < 1e-12,
+        "14. " + comp.type + " transmitted segment conserves entry power");
+  check(r.segments[0].weight === 1, "14. " + comp.type + " incident brightness preserved");
+  var ctxt = makeCtx(); api.drawRays(ctxt, view, [r], false);
+  var opacity = ctxt.calls.filter(function(c) { return c.set && c.name === 'strokeStyle'; })
+    .map(function(c) { return parseFloat(/,([\d.]+)\)$/.exec(c.args[0])[1]); });
+  check(opacity.some(function(a) { return a > 0 && a < 0.3; }) && opacity[0] === 0.85,
+        "14. " + comp.type + " faint reflected segments drawn beside bright incident ray");
+});
+
+// 15. Toolbar checkbox defaults on; disabling removes partial branches only.
+var reflectionBox = document.getElementById('partial-reflection');
+check(api.app.partialReflection && reflectionBox.checked &&
+      /id="partial-reflection" checked/.test(html), "15. toolbar checkbox defaults on");
+reflectionBox.checked = false;
+reflectionBox._listeners.change[0]();
+check(!api.app.partialReflection, "15. toolbar checkbox switches partial reflection off");
+var block = fixtures[0];
+var offRay = new api.RaySample(new C.Vec2(0, -120), new C.Vec2(0, 1));
+api.traceRay(offRay, [block], api.app.partialReflection);
+check(offRay.branches.length === 0 && offRay.weight === 1,
+      "15. off mode preserves ideal main ray without partial reflections");
+var inside = new api.RaySample(new C.Vec2(0, -10), C.Vec2.fromAngle(Math.PI / 6));
+inside.currentMedium = { type: 'glass', componentId: block.id };
+api.traceRay(inside, [block], false);
+check(inside.segments.length >= 2 && inside.segments[1].b.y < 0 &&
+      inside.segments[1].weight === 1, "15. total internal reflection still works with checkbox off");
+var faint = fixtures[0];
+var normalRay = new api.RaySample(new C.Vec2(0, -120), new C.Vec2(0, 1));
+api.traceRay(normalRay, [faint]);
+var dimCtx = makeCtx(); api.drawRays(dimCtx, view, [normalRay], false);
+var dimAlpha = dimCtx.calls.filter(function(c) { return c.set && c.name === 'strokeStyle'; })
+  .map(function(c) { return parseFloat(/,([\d.]+)\)$/.exec(c.args[0])[1]); });
+check(dimAlpha[0] === 0.85 && dimAlpha.slice(1).some(function(a) { return a > 0 && a < 0.04; }),
+      "15. low-angle reflection opacity below 4%, without square-root boost");
+reflectionBox.checked = true; reflectionBox._listeners.change[0]();
 
 buffer.push("", "Smoke results: " + passed + " passed, " + failed + " failed");
 $.NSFileHandle.fileHandleWithStandardOutput.writeData(

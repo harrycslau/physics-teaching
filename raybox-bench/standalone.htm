@@ -52,6 +52,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
   <header id="toolbar">
     <button class="tbtn power" id="btn-power" title="Toggle ray box on/off">⚡ Power</button>
     <button class="tbtn" id="btn-white" title="Toggle white-light dispersion mode">☀ White</button>
+    <label class="tbtn" title="Show partial reflections at glass surfaces"><input type="checkbox" id="partial-reflection" checked> Partial reflection</label>
     <button class="tbtn radio active" id="btn-slit-none" title="No slit – continuous beam">○ None</button>
     <button class="tbtn radio" id="btn-slit-single" title="Single-slit – one ray">│ Single</button>
     <button class="tbtn radio" id="btn-slit-triple" title="Triple-slit – three rays">┃┃┃ Triple</button>
@@ -68,7 +69,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     <button class="tbtn" id="btn-prism60" aria-label="Prism 60, equilateral" title="Equilateral prism (60°–60°–60°)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2L14.75 13.7H1.25Z"/></svg>Prism-60</button>
     <button class="tbtn" id="btn-prism90" aria-label="Prism 90, right-angle" title="Right-isosceles prism (45°–45°–90°)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 4.85L14.75 11.6H1.25Z"/></svg>Prism-90</button>
     <button class="tbtn" id="btn-semi" aria-label="Semicircular glass block" title="Semicircular glass block"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 5H14.5A6.5 6.5 0 0 1 1.5 5Z"/></svg>Semi</button>
-    <button class="tbtn" id="btn-mirror" aria-label="Plane mirror" title="Plane mirror (reflects from either side)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 1.5V14.5"/><path d="M7.5 1.5V14.5"/><path d="M3.5 14L6.5 11M3.5 10.5L6.5 7.5M3.5 7L6.5 4M3.5 3.5L5 2"/></svg>Mirror</button>
+    <button class="tbtn" id="btn-mirror" aria-label="Plane mirror" title="Plane mirror (reflective front, absorbing back)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 1.5V14.5"/><path d="M7.5 1.5V14.5"/><path d="M3.5 14L6.5 11M3.5 10.5L6.5 7.5M3.5 7L6.5 4M3.5 3.5L5 2"/></svg>Mirror</button>
     <button class="tbtn" id="btn-protractor" aria-label="Full-circle protractor" title="360° protractor (measurement overlay)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8H14.3M8 1.7V4M12.5 3.5L11.1 4.9M4.8 14H11.2"/></svg>Protractor</button>
     <div class="sep"></div>
     <button class="tbtn" id="btn-delete" title="Delete selected component">🗑 Del</button>
@@ -104,12 +105,14 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
       <li>Click a component button in the toolbar to place it at the bench center.</li>
       <li>Lenses: <b>Convex Lens</b> and <b>Concave Lens</b>, each in three variants (A, B, C). Which variant bends light most is part of the investigation — trace a beam through each one, or check the focal length in the properties panel.</li>
       <li>Prisms: <b>Prism-60</b> (equilateral, 60°–60°–60°) and <b>Prism-90</b> (right-isosceles, 45°–45°–90°, right angle at the top).</li>
-      <li><b>Mirror</b>: a flat plane mirror (100 mm) that reflects light from either side.</li>
+      <li><b>Mirror</b>: a flat plane mirror (100 mm) that reflects light from its front; its hatched back stops light.</li>
       <li><b>Protractor</b>: a 360° measurement overlay (1° ticks; prominent outer 0–90–0 scale, smaller inner 0–360° scale, labelled every 10°). It never touches the rays; grab its rim, center hub, or baseline to move it, and read its rotation (whole degrees) in the properties panel.</li>
       <li>Drag the component body to move it.</li>
       <li>Drag the rotation handle (circle above the component) to rotate it.</li>
       <li>Click to select; press <b>Delete</b> key or the <b>🗑 Del</b> button to remove.</li>
     </ul>
+    <h3>Partial Reflection</h3>
+    <p>On by default. Shows faint reflections at glass surfaces, becoming stronger near the critical angle. Uncheck to show only the main refracted ray and total internal reflection.</p>
     <h3>Properties Panel</h3>
     <ul>
       <li>Shows the variant name, position, rotation, focal length (lenses), or refractive index.</li>
@@ -293,7 +296,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
    * LineSurface (so it participates in nearest-hit ordering) but never
    * refracts — callers flip the ray with reflect(dir, n) where n is the
    * stored outward normal oriented against the incident direction.
-   * Two-sided by default: reflect() handles either orientation.
+   * The stored normal points toward the reflective front; the back absorbs.
    */
   class MirrorSurface extends LineSurface {
     constructor(a, b) {
@@ -305,9 +308,9 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     normalAgainst(incident) {
       return incident.dot(this.normal) < 0 ? this.normal : this.normal.mul(-1);
     }
-    /** Law of reflection: r = d − 2(d·n)n. */
+    /** Front reflection r = d − 2(d·n)n; null means the back absorbs. */
     reflectDir(incident) {
-      return reflect(incident, this.normalAgainst(incident));
+      return incident.dot(this.normal) < 0 ? reflect(incident, this.normal) : null;
     }
     clone() { return new MirrorSurface(this.a.clone(), this.b.clone()); }
   }
@@ -350,6 +353,19 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     return incident.mul(eta).add(normal.mul(eta * cosi - Math.sqrt(k)));
   }
 
+  /** Power reflectances for s/p polarization at a lossless dielectric boundary.
+   * Normal points against the incident ray. TIR returns unit reflectance.
+   */
+  function fresnelReflectance(incident, normal, n1, n2) {
+    const ci = clamp(-incident.dot(normal), 0, 1);
+    const k = 1 - (n1 / n2) ** 2 * (1 - ci * ci);
+    if (k <= 0) return { s: 1, p: 1 };
+    const ct = Math.sqrt(k);
+    const rs = (n1 * ci - n2 * ct) / (n1 * ci + n2 * ct);
+    const rp = (n2 * ci - n1 * ct) / (n2 * ci + n1 * ct);
+    return { s: rs * rs, p: rp * rp };
+  }
+
   // ── Cauchy dispersion ───────────────────────────────────────
   const CAUCHY_A = 1.488;
   const CAUCHY_B = 4163.052;
@@ -374,8 +390,17 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
   }
 
   // ── Lens design optics ──────────────────────────────────────
+  // Symmetric thick-lens power (lensmaker, sign convention: light travels +x):
+  //   biconvex  R1=+R, R2=−R  →  φ = 2(n−1)/R − (n−1)²·d/(n·R²)   (>0)
+  //   biconcave R1=−R, R2=+R  →  φ = −2(n−1)/R − (n−1)²·d/(n·R²)  (<0)
+  // sign = +1 for biconvex, −1 for biconcave.
   const LENS_N = 1.5;
 
+  // Relative residual tolerance for the closed-form solution. The quadratic
+  // below is solved exactly, so |φ_calc − φ_target| / |φ_target| is at the
+  // 1e-13 double-rounding level; 1e-6 leaves 7 orders of headroom while still
+  // rejecting a radius that belongs to a different EFL (a wrong R from the
+  // quadratic branches changes φ by ≫ 1e-6 relative).
   const SOLVER_REL_TOL = 1e-6;
 
   function lensPower(R, n, d, sign) {
@@ -383,6 +408,18 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     return 2 * sign * a / R - a * a * d / (n * R * R);
   }
 
+  /**
+   * Closed-form radius for a symmetric lens of requested signed EFL.
+   * Solving  lensPower(R) = sign/|efl|  for R gives the quadratic
+   *   P·R² − 2·sign·(n−1)·R + (n−1)²·d/n = 0 ,  P = 1/|efl|
+   * whose physical (large-root) branch is
+   *   R = (n−1)·(1 + sqrt(1 − sign·P·d/n)) / P .
+   * Returns null (NEVER a substituted aperture/2 value) when:
+   *   - input invalid / non-finite / |efl| < 1 mm;
+   *   - discriminant negative (requested power unreachable for d, n);
+   *   - radius non-finite, non-positive, or R < aperture/2 (must span aperture);
+   *   - final optical-power residual exceeds SOLVER_REL_TOL.
+   */
   function solveLensRadius(efl, thickness, aperture, n = LENS_N) {
     if (!Number.isFinite(efl) || efl === 0) return null;
     if (!Number.isFinite(thickness) || thickness <= 0) return null;
@@ -405,15 +442,18 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     return R;
   }
 
+  /** Take |efl| magnitude; produce a positive biconvex power. null on failure. */
   function solveConvexRadius(eflMag, thickness, aperture, n = LENS_N) {
     return solveLensRadius(Math.abs(eflMag), thickness, aperture, n);
   }
 
+  /** Take |efl| magnitude; produce a negative (diverging) power. null on failure. */
   function solveConcaveRadius(eflMag, thickness, aperture, n = LENS_N) {
     return solveLensRadius(-Math.abs(eflMag), thickness, aperture, n);
   }
 
   // ── Outline builders ────────────────────────────────────────
+  /** Sampled closed outline for a symmetric biconvex lens (local coords). */
   function makeLensOutline(R, hw, halfAp, nPts) {
     const halfAngle = Math.asin(halfAp / R);
     const leftCX = R - hw;
@@ -430,6 +470,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     return pts;
   }
 
+  /** Sampled closed outline for a symmetric biconcave lens (local coords). */
   function makeConcaveLensOutline(R, hw, halfAp, nPts = 48) {
     const theta = Math.asin(Math.min(1, halfAp / R));
     const leftCenter = new Vec2(-R - hw, 0);
@@ -447,6 +488,15 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
   }
 
   // ── Geometry validation (pure; never mutates the argument) ──
+  /**
+   * Validate a candidate lens geometry:
+   *   { efl, radius, outline: Vec2[], surfaces: OpticalSurface[] }
+   * opts: { sign (+1 convex / −1 concave), thickness, aperture, n }
+   * Returns true only when every coordinate/centre/radius is finite, the
+   * radius spans the aperture, centre/edge thickness are physical, the two
+   * faces do not cross, outline width/height are sane, and the thick-lens
+   * power matches the requested EFL within SOLVER_REL_TOL.
+   */
   function validateLensGeometry(geom, opts) {
     const { sign, thickness, aperture, n = LENS_N } = opts || {};
     if (!geom || (sign !== 1 && sign !== -1)) return false;
@@ -456,8 +506,9 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     if (!Number.isFinite(geom.efl) || geom.efl === 0 || Math.sign(geom.efl) !== sign) return false;
 
     const halfAp = aperture / 2, hw = thickness / 2;
-    if (geom.radius < halfAp) return false;
+    if (geom.radius < halfAp) return false; // radius must span the aperture
 
+    // Outline coordinates finite and within sane bounds.
     for (const p of geom.outline) {
       if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
     }
@@ -465,9 +516,12 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     const width = Math.max(...xs) - Math.min(...xs);
     const height = Math.max(...ys) - Math.min(...ys);
     if (!Number.isFinite(width) || !Number.isFinite(height)) return false;
+    // Height must reach the full aperture; width stays in a sane range for
+    // both lens types (convex: < thickness; concave: up to ~2·sagitta wider).
     if (Math.abs(height - aperture) > 1e-6 * aperture + 1e-6) return false;
     if (width < 0.5 * thickness || width > 1.5 * aperture) return false;
 
+    // Surface centres/radii finite; arcs must reach the aperture edges.
     let arcs = 0;
     for (const s of geom.surfaces) {
       if (!s) return false;
@@ -488,25 +542,29 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     }
     if (arcs !== 2) return false;
 
+    // Optical power vs requested EFL.
     const target = sign / Math.abs(geom.efl);
     const calc = lensPower(geom.radius, n, thickness, sign);
     if (!Number.isFinite(calc)) return false;
     if (Math.abs(calc - target) > SOLVER_REL_TOL * Math.abs(target)) return false;
 
+    // Thickness + surface-crossing checks.
     const halfAngle = Math.asin(clamp(halfAp / geom.radius, 0, 1));
     const R = geom.radius;
     if (sign === 1) {
+      // Biconvex: apexes at ∓hw; faces cross when one sagitta exceeds hw.
       const sagitta = R * (1 - Math.cos(halfAngle));
       if (!Number.isFinite(sagitta) || sagitta >= hw) return false;
       const leftEdgeX = (R - hw) - R * Math.cos(halfAngle);
       const rightEdgeX = (-R + hw) + R * Math.cos(halfAngle);
-      if (leftEdgeX >= rightEdgeX) return false;
+      if (leftEdgeX >= rightEdgeX) return false; // faces crossed
     } else {
+      // Biconcave: centre thickness 2·hw, edges thicker still.
       const leftEdgeX = (-R - hw) + R * Math.cos(halfAngle);
       const rightEdgeX = (R + hw) + R * Math.cos(Math.PI + halfAngle);
       const edgeThk = rightEdgeX - leftEdgeX;
       if (!Number.isFinite(edgeThk) || edgeThk <= thickness) return false;
-      if (edgeThk >= 2 * R) return false;
+      if (edgeThk >= 2 * R) return false; // crossed / degenerate
     }
     return true;
   }
@@ -551,6 +609,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     return validateLensGeometry(geom, { sign: -1, thickness, aperture, n }) ? geom : null;
   }
 
+  /** Deep copy of a lens geometry snapshot — snapshots stay immutable. */
   function cloneLensGeometry(geom) {
     if (!geom) return null;
     return {
@@ -565,7 +624,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     Vec2, TAU, EPSILON, deg2rad, rad2deg, clamp, transformPoint, aabbOfPoints,
     normalizeAngle, angleInSweep, raySegHit, rayCircleHit, ptInConvex, ptInPolygon,
     OpticalSurface, LineSurface, ArcSurface, MirrorSurface,
-    reflect, refractRay,
+    reflect, refractRay, fresnelReflectance,
     CAUCHY_A, CAUCHY_B, WAVELENGTHS, cauchyN, wavelengthToRGB,
     LENS_N, SOLVER_REL_TOL, lensPower,
     solveLensRadius, solveConvexRadius, solveConcaveRadius,
@@ -585,7 +644,7 @@ const {
   Vec2, EPSILON, rad2deg, clamp, normalizeAngle,
   ptInConvex, ptInPolygon,
   LineSurface, ArcSurface, MirrorSurface,
-  reflect, refractRay,
+  reflect, refractRay, fresnelReflectance,
   cauchyN, WAVELENGTHS, wavelengthToRGB,
   buildConvexGeometry, buildConcaveGeometry, cloneLensGeometry
 } = window.OpticsCore;
@@ -650,6 +709,9 @@ class RayBox extends Component {
     ctx.font = `10px system-ui`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    // beginComponentTransform mirrors Y (scale(zoom,−zoom)) so geometry stays
+    // Y-up in world space; canvas text would render upside down without this
+    // compensating flip. Both labels sit at y = 0, so positions are unchanged.
     ctx.save();
     ctx.scale(1, -1);
     ctx.fillText(this.power ? 'ON' : 'OFF', 0, 0);
@@ -695,6 +757,8 @@ class RayBox extends Component {
   }
 }
 
+/** Inquiry-based variant naming: A/B/C per lens type (±100/±200/±400 mm).
+ *  Labels intentionally reveal neither focal length nor curvature strength. */
 function lensLabel(efl) {
   const kind = efl > 0 ? 'Convex Lens' : 'Concave Lens';
   const variant = { 100: 'A', 200: 'B', 400: 'C' }[Math.abs(efl)];
@@ -873,16 +937,22 @@ class FlatBlock extends Component {
 }
 
 class Prism extends Component {
+  /**
+   * cfg.variant '60': equilateral triangle, side 90 mm (height = s·√3/2).
+   * cfg.variant '90': right-isosceles, hypotenuse 100 mm as the lab-prism
+   * base with the 90° corner at the top (legs = L/√2, apex height L/2).
+   * Both are centroid-centered so move/rotate/selection bounds stay natural.
+   */
   constructor(pos, rot, cfg = {}) {
     super('prism', pos, rot);
     this.variant = cfg.variant === '90' ? '90' : '60';
     this.label = this.variant === '90' ? 'Prism-90' : 'Prism-60';
     let verts;
     if (this.variant === '90') {
-      const L = 100;
+      const L = 100;              // hypotenuse along the bottom
       verts = [
-        new Vec2(-L / 2, -L / 6),
-        new Vec2(L / 2, -L / 6),
+        new Vec2(-L / 2, -L / 6), // centroid of a triangle sits 1/3 of the
+        new Vec2(L / 2, -L / 6),  // median above the base; apex median L/3
         new Vec2(0, L / 3)
       ];
     } else {
@@ -893,7 +963,7 @@ class Prism extends Component {
         new Vec2(0, 2 * h / 3)
       ];
     }
-    this.verts = verts;
+    this.verts = verts;          // CCW winding → (dy,−dx) normals point outward
     this.sides = [
       verts[0].dist(verts[1]),
       verts[1].dist(verts[2]),
@@ -971,15 +1041,19 @@ class SemicircularBlock extends Component {
   }
 }
 
+// ─────────────────────────────────────────────────────────────
+//  § 2b. MIRROR & MEASUREMENT OVERLAY
+// ─────────────────────────────────────────────────────────────
+
 class PlaneMirror extends Component {
   constructor(pos, rot, length = 100) {
     super('mirror', pos, rot);
     this.length = length;
     this.label = 'Mirror';
     const hl = length / 2;
-    this.face = [new Vec2(-hl, 0), new Vec2(hl, 0)];
+    this.face = [new Vec2(-hl, 0), new Vec2(hl, 0)];   // local: along X, normal +Y
     this.verts = [new Vec2(-hl, -3), new Vec2(hl, -3), new Vec2(hl, 3), new Vec2(-hl, 3)];
-    this.surfaces = [new MirrorSurface(this.face[0], this.face[1])];
+    this.surfaces = [new MirrorSurface(this.face[1], this.face[0])];
   }
   containsPoint(p) {
     const lp = this.worldToLocal(p);
@@ -997,11 +1071,14 @@ class PlaneMirror extends Component {
     const hl = this.length / 2;
     ctx.save();
     beginComponentTransform(ctx, view, this);
+    // Glass substrate between the reflective face (y = 0) and backing (y = −3).
     ctx.fillStyle = 'rgba(160,190,230,0.15)';
     ctx.fillRect(-hl, -3, this.length, 3);
+    // Silvered reflective edge.
     ctx.strokeStyle = this.selected ? 'rgba(255,215,0,0.9)' : 'rgba(235,244,255,0.95)';
     ctx.lineWidth = 1.6 / view.zoom;
     ctx.beginPath(); ctx.moveTo(-hl, 0); ctx.lineTo(hl, 0); ctx.stroke();
+    // Dark backing strip + hatch ticks so reflective and back sides read clearly.
     ctx.strokeStyle = '#39404c';
     ctx.lineWidth = 2.6 / view.zoom;
     ctx.beginPath(); ctx.moveTo(-hl, -3); ctx.lineTo(hl, -3); ctx.stroke();
@@ -1017,11 +1094,14 @@ class PlaneMirror extends Component {
 }
 
 class Protractor extends Component {
+  /** Measurement overlay only: no surfaces, skipped by the tracer, drawn
+   *  in screen space (upright dual scales — outer 0–90–0, inner 0–360 — and
+   *  crisp 1° ticks at any zoom). */
   constructor(pos, rot, radius = 110) {
     super('protractor', pos, rot);
     this.radius = radius;
     this.label = 'Protractor';
-    this.surfaces = [];
+    this.surfaces = [];   // never optical
     const r = radius;
     this.verts = [new Vec2(-r, -r), new Vec2(r, -r), new Vec2(r, r), new Vec2(-r, r)];
   }
@@ -1029,10 +1109,10 @@ class Protractor extends Component {
   containsPoint(p) {
     const lp = this.worldToLocal(p);
     const r = lp.len(), R = this.radius;
-    if (r <= 12) return true;
-    if (Math.abs(r - R) <= 10) return true;
-    if (Math.abs(lp.y) <= 5 && Math.abs(lp.x) <= R) return true;
-    return false;
+    if (r <= 12) return true;                                    // center hub
+    if (Math.abs(r - R) <= 10) return true;                      // rim band (ticks + labels)
+    if (Math.abs(lp.y) <= 5 && Math.abs(lp.x) <= R) return true; // 0–180 baseline
+    return false;                                                // interior passes clicks through
   }
   getAABB() {
     const corners = this.verts.map(c => this.localToWorld(c));
@@ -1044,18 +1124,20 @@ class Protractor extends Component {
   render(ctx, view) {
     const c = view.worldToScreen(this.pos);
     const R = this.radius * view.zoom;
-    if (R < 12) return;
+    if (R < 12) return;                       // too small to be useful
     const rot = this.rot;
     const pt = (deg, rad) => {
-      const wa = deg * Math.PI / 180 + rot;
+      const wa = deg * Math.PI / 180 + rot;   // world angle (CCW, y-up)
       return new Vec2(c.x + Math.cos(wa) * rad, c.y - Math.sin(wa) * rad);
     };
     ctx.save();
     ctx.strokeStyle = this.selected ? 'rgba(255,215,0,0.75)' : 'rgba(190,215,255,0.6)';
     ctx.lineWidth = 1;
+    // Faint disc + rim.
     ctx.fillStyle = 'rgba(120,160,220,0.05)';
     ctx.beginPath(); ctx.arc(c.x, c.y, R, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.arc(c.x, c.y, R, 0, Math.PI * 2); ctx.stroke();
+    // Ticks: 1° minor, 5° medium, 10° major (batched one path per band).
     const tickStyle = [
       [0.055, 'rgba(255,255,255,0.35)'],
       [0.09,  'rgba(255,255,255,0.55)'],
@@ -1074,14 +1156,17 @@ class Protractor extends Component {
       }
       ctx.stroke();
     }
+    // 0–180 baseline through the center (rotates with the protractor).
     ctx.strokeStyle = 'rgba(150,200,255,0.8)';
     ctx.lineWidth = 1;
     let a0 = pt(0, R), a180 = pt(180, R);
     ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a180.x, a180.y); ctx.stroke();
+    // 0° reference arrow at the rim.
     ctx.strokeStyle = 'rgba(255,215,0,0.9)';
     ctx.lineWidth = 2;
     const z0 = pt(0, R), z1 = pt(0, R + 9);
     ctx.beginPath(); ctx.moveTo(z0.x, z0.y); ctx.lineTo(z1.x, z1.y); ctx.stroke();
+    // Center mark.
     ctx.strokeStyle = 'rgba(255,255,255,0.85)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1090,17 +1175,26 @@ class Protractor extends Component {
     ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath(); ctx.arc(c.x, c.y, 1.6, 0, Math.PI * 2); ctx.fill();
+    // Dual scales, both aligned to the same 1° ticks (labels sit just inside
+    // the major-tick band at multiples of 10° of bearing). Outer scale is the
+    // bidirectional 0–90–0 reading (angle from the baseline LINE, so it runs
+    // 0→90→0→90→0 around the circle) and carries the prominent labels; the
+    // 0–360 scale lives on a smaller inner ring. Text is drawn in screen
+    // space → always upright; positions orbit with the protractor's rotation.
+    // Steps widen at small radii so labels never overlap or crowd.
     const outerStep = R >= 120 ? 10 : 30;
     const innerStep = R >= 160 ? 10 : R >= 80 ? 20 : 30;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    // Outer ring: 0–90–0, bold and bright.
     ctx.fillStyle = 'rgba(255,255,255,0.92)';
     ctx.font = 'bold 11px system-ui';
     for (let d = 0; d < 360; d += outerStep) {
-      const v = 90 - Math.abs(90 - (d % 180));
+      const v = 90 - Math.abs(90 - (d % 180));           // fold 0–180 onto 0–90–0
       const lp = pt(d, R * 0.78);
       ctx.fillText(v + '°', lp.x, lp.y);
     }
+    // Inner ring: full 0–360 bearing, smaller and dimmer.
     ctx.fillStyle = 'rgba(205,222,245,0.62)';
     ctx.font = '8px system-ui';
     for (let d = 0; d < 360; d += innerStep) {
@@ -1126,6 +1220,10 @@ class RaySample {
     this.origin = origin.clone();
     this.direction = direction.clone().norm();
     this.weight = weight;
+    this.sWeight = weight / 2;
+    this.pWeight = weight / 2;
+    this.segments = [];
+    this.branches = [];
     this.wavelength = wavelength;
     this.depth = depth;
     this.path = [origin.clone()];
@@ -1137,10 +1235,12 @@ class RaySample {
 const MAX_DEPTH = 12;
 const MIN_WEIGHT = 0.005;
 
-function traceRay(sample, components) {
+function traceRay(sample, components, partialReflection = true) {
   while (!sample.terminated && sample.depth < MAX_DEPTH && sample.weight > MIN_WEIGHT) {
     let bestHit = null, bestT = Infinity, bestComp = null, bestSurf = null;
     for (const comp of components) {
+      // Ray boxes emit light; protractors are measurement overlays and must
+      // never intersect, refract, reflect or block a ray.
       if (comp.type === 'raybox' || comp.type === 'protractor') continue;
       const cosR = Math.cos(-comp.rot), sinR = Math.sin(-comp.rot);
       const dx = sample.origin.x - comp.pos.x, dy = sample.origin.y - comp.pos.y;
@@ -1162,19 +1262,30 @@ function traceRay(sample, components) {
       }
     }
     if (!bestHit) {
-      sample.path.push(sample.origin.add(sample.direction.mul(500)));
+      const end = sample.origin.add(sample.direction.mul(500));
+      sample.segments.push({ a: sample.path[sample.path.length - 1], b: end, weight: sample.weight });
+      sample.path.push(end);
       sample.terminated = true;
       break;
     }
     const outward = bestHit.normal;
     const alignment = sample.direction.dot(outward);
+    // Plane mirror: front-side specular reflection with the law of reflection
+    // r = d − 2(d·n)n (shared core reflect()). Wavelength, weight and the
+    // current medium are preserved; the origin is offset along the reflected
+    // direction to avoid immediate self-intersection.
     if (bestSurf.mirror) {
       if (Math.abs(alignment) <= EPSILON) {
         sample.origin = bestHit.point.add(sample.direction.mul(EPSILON * 10));
         continue;
       }
+      sample.segments.push({ a: sample.path[sample.path.length - 1], b: bestHit.point, weight: sample.weight });
       sample.path.push(bestHit.point);
-      sample.direction = reflect(sample.direction, alignment < 0 ? outward : outward.mul(-1));
+      if (alignment > 0) {
+        sample.terminated = true;
+        break;
+      }
+      sample.direction = reflect(sample.direction, outward);
       sample.origin = bestHit.point.add(sample.direction.mul(EPSILON * 10));
       sample.depth++;
       continue;
@@ -1204,10 +1315,29 @@ function traceRay(sample, components) {
     const cosi = -sample.direction.dot(interfaceNormal);
     const eta = n1 / n2;
     const k = 1 - eta * eta * (1 - cosi * cosi);
+    sample.segments.push({ a: sample.path[sample.path.length - 1], b: bestHit.point, weight: sample.weight });
     sample.path.push(bestHit.point);
     if (k < 0) {
       sample.direction = reflect(sample.direction, interfaceNormal);
     } else {
+      const R = partialReflection
+        ? fresnelReflectance(sample.direction, interfaceNormal, n1, n2)
+        : { s: 0, p: 0 };
+      const reflectedS = sample.sWeight * R.s;
+      const reflectedP = sample.pWeight * R.p;
+      if (reflectedS + reflectedP > MIN_WEIGHT && sample.depth + 1 < MAX_DEPTH) {
+        const dir = reflect(sample.direction, interfaceNormal);
+        const branch = new RaySample(bestHit.point, dir, reflectedS + reflectedP,
+                                     sample.wavelength, sample.depth + 1);
+        branch.sWeight = reflectedS;
+        branch.pWeight = reflectedP;
+        branch.currentMedium = { ...sample.currentMedium };
+        branch.origin = bestHit.point.add(dir.mul(EPSILON * 10));
+        sample.branches.push(traceRay(branch, components, partialReflection));
+      }
+      sample.sWeight -= reflectedS;
+      sample.pWeight -= reflectedP;
+      sample.weight = sample.sWeight + sample.pWeight;
       sample.direction = refractRay(sample.direction, interfaceNormal, n1, n2);
       if (entering) {
         sample.currentMedium = { type: 'glass', componentId: bestComp.id };
@@ -1247,6 +1377,8 @@ function generateEmission(raybox, whiteLight = false) {
     }
   } else {
     const count = clamp(Math.round(40 + raybox.apertureWidth * 0.8), 40, 100);
+    // Wider profile than a tight laser (σ ≈ 0.4·halfAperture) so the beam
+    // edges stay visible instead of falling off within the first few samples.
     const sigma = aperHalf * 0.4;
     for (let i = 0; i < count; i++) {
       const t = count > 1 ? (i / (count - 1)) * 2 - 1 : 0;
@@ -1288,6 +1420,8 @@ class View {
     this.fitZoom = Math.min(this.screenW / 800, this.screenH / 400);
     this.zoom = this.fitZoom;
   }
+  // worldToScreen maps cameraPos exactly onto the screen center, so scaling
+  // zoom alone is a zoom about the visible workspace center.
   zoomBy(factor) { this.zoom = clamp(this.zoom * factor, ZOOM_MIN, ZOOM_MAX); }
   zoomIn() { this.zoomBy(ZOOM_STEP); }
   zoomOut() { this.zoomBy(1 / ZOOM_STEP); }
@@ -1306,6 +1440,8 @@ class View {
   }
 }
 
+/** Set up canvas transform for a component: translate to screen center, rotate, Y-flip.
+ *  After this call, local mm coordinates map directly to screen pixels. */
 function beginComponentTransform(ctx, view, comp) {
   const sc = view.worldToScreen(comp.pos);
   ctx.translate(sc.x, sc.y);
@@ -1396,18 +1532,40 @@ function drawRays(ctx, view, samples, whiteLight) {
   const bctx = beamBuffer.getContext('2d');
   const hctx = haloBuffer.getContext('2d');
   const gctx = glowBuffer.getContext('2d');
+  // All three off-screen buffers live in the same device-pixel space as the
+  // main canvas: reset each to the DPR transform and clear in CSS-pixel
+  // coordinates before any drawing, so core/halo/glow stay perfectly
+  // registered on Retina (otherwise halo/glow land at half scale in the
+  // top-left corner as a detached ghost beam).
   for (const bufferCtx of [bctx, hctx, gctx]) {
     bufferCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     bufferCtx.clearRect(0, 0, view.screenW, view.screenH);
   }
   const isDiscrete = samples.length <= 35;
+  // Flatten only for drawing: emission count still controls beam style and
+  // normalization. Each segment keeps its power before the next boundary.
+  const strokes = [];
+  function collect(ray) {
+    if (ray.segments.length) {
+      for (const segment of ray.segments) {
+        strokes.push({ path: [segment.a, segment.b], weight: segment.weight,
+                       wavelength: ray.wavelength });
+      }
+    } else strokes.push(ray);
+    for (const branch of ray.branches) collect(branch);
+  }
+  for (const ray of samples) collect(ray);
   if (isDiscrete) {
-    for (const s of samples) {
+    for (const s of strokes) {
       const col = whiteLight ? wavelengthToRGB(s.wavelength) : { r: 255, g: 215, b: 0 };
       ctx.save();
+      // White-light spectral layers are coincident before dispersion: blend
+      // them additively so 11 wavelengths sum to white instead of the
+      // last-drawn red wavelength occluding the rest (order-independent).
+      // Ordinary yellow rays keep the original source-over appearance.
       ctx.globalCompositeOperation = whiteLight ? 'lighter' : 'source-over';
-      const alpha = whiteLight ? 0.15 : 0.85;
-      const glowAlpha = whiteLight ? 0.08 : 0.4;
+      const alpha = (whiteLight ? 0.15 : 0.85) * s.weight;
+      const glowAlpha = (whiteLight ? 0.08 : 0.4) * s.weight;
       ctx.strokeStyle = `rgba(${col.r},${col.g},${col.b},${alpha})`;
       ctx.lineWidth = 2;
       ctx.shadowColor = `rgba(${col.r},${col.g},${col.b},${glowAlpha})`;
@@ -1421,10 +1579,15 @@ function drawRays(ctx, view, samples, whiteLight) {
       ctx.restore();
     }
   } else {
+    // Continuous (unslit) beam. Tuned independently from the discrete
+    // single/triple-slit rays above. Brightness is normalised against the
+    // sample count so adaptive sampling changes do not alter the total;
+    // a defined core plus two blurred halos keeps the band luminous with
+    // soft edges, while caustic pile-ups still saturate toward white-hot.
     const norm = clamp(64 / samples.length, 0.4, 2.5);
     const coreAlpha = 0.11 * norm;
     bctx.globalCompositeOperation = 'lighter';
-    for (const s of samples) {
+    for (const s of strokes) {
       const col = whiteLight ? wavelengthToRGB(s.wavelength) : { r: 255, g: 215, b: 0 };
       bctx.strokeStyle = `rgba(${col.r},${col.g},${col.b},${(s.weight * coreAlpha).toFixed(4)})`;
       bctx.lineWidth = 1.6;
@@ -1435,6 +1598,8 @@ function drawRays(ctx, view, samples, whiteLight) {
       }
       bctx.stroke();
     }
+    // Buffers already share the DPR transform and were cleared above; all
+    // drawing below stays in CSS-pixel coordinates.
     hctx.filter = 'blur(2.5px)';
     hctx.drawImage(beamBuffer, 0, 0, view.screenW, view.screenH);
     hctx.filter = 'none';
@@ -1469,6 +1634,10 @@ function drawRotationHandle(ctx, view, comp) {
 
 function drawSelectionOutline(ctx, view, comp) {
   if (!comp.selected || comp.type === 'raybox') return;
+
+  // getAABB() returns a WORLD-space bounding box, so it must be mapped to
+  // screen directly — applying beginComponentTransform() on top would apply
+  // the component's rotation/position a second time and displace the box.
   const bounds = comp.getAABB();
   const topLeft = view.worldToScreen(
     new Vec2(bounds.min.x, bounds.max.y)
@@ -1476,16 +1645,19 @@ function drawSelectionOutline(ctx, view, comp) {
   const bottomRight = view.worldToScreen(
     new Vec2(bounds.max.x, bounds.min.y)
   );
+
   ctx.save();
   ctx.strokeStyle = 'rgba(255,215,0,0.4)';
   ctx.lineWidth = 1;
   ctx.setLineDash([6, 4]);
+
   ctx.strokeRect(
     topLeft.x,
     topLeft.y,
     bottomRight.x - topLeft.x,
     bottomRight.y - topLeft.y
   );
+
   ctx.restore();
 }
 
@@ -1559,6 +1731,7 @@ const app = {
   selected: null,
   raybox: null,
   whiteLight: false,
+  partialReflection: true,
   undoStack: [],
   redoStack: [],
   dragging: null,
@@ -1681,6 +1854,7 @@ function updatePropsPanel() {
       html += `<label>Length <span>${c.length} mm</span></label>`;
     }
     html += `<label>Position <span>${Math.round(c.pos.x)}, ${Math.round(c.pos.y)} mm</span></label>`;
+    // Protractor readings are a measuring tool: whole degrees (1° precision).
     const rotText = c.type === 'protractor'
       ? (((Math.round(rad2deg(c.rot)) % 360) + 360) % 360) + '°'
       : rad2deg(c.rot).toFixed(1) + '°';
@@ -1717,6 +1891,9 @@ window.setEFL = function(id, val) {
   if (Math.abs(newEfl) < 50) { showToast('EFL too small (min 50 mm)'); updatePropsPanel(); return; }
   const oldEfl = comp.efl;
   if (oldEfl === newEfl) return;
+  // Build and fully validate the candidate geometry WITHOUT touching the
+  // component. On failure nothing changes: previous EFL/radius/outline/
+  // surfaces are retained, the input is restored, no undo entry is pushed.
   const newGeom = comp.buildGeometryForEFL(newEfl);
   if (!newGeom) {
     showToast(`Cannot realise f = ${newEfl} mm with this lens (aperture/thickness limit)`);
@@ -1797,6 +1974,7 @@ function onPointerMove(e) {
   } else {
     app.dragging.pos = app.dragStartPos.add(delta);
   }
+  updatePropsPanel();
 }
 
 function onPointerUp() {
@@ -1820,6 +1998,7 @@ function onKeyDown(e) {
   else if (e.ctrlKey && e.key === 'y') { e.preventDefault(); redo(); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { if (app.selected) { e.preventDefault(); deleteSelected(); } }
   else if (e.key === 'Escape') { selectComp(null); }
+  // Zoom shortcuts; ignored while typing in a form field.
   else if (!/^(INPUT|SELECT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) {
     if (e.key === '+' || e.key === '=') { e.preventDefault(); view.zoomIn(); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); view.zoomOut(); }
@@ -1878,6 +2057,12 @@ function initToolbar() {
     app.whiteLight = !app.whiteLight;
     document.getElementById('btn-white').classList.toggle('active', app.whiteLight);
   });
+  const reflectionCheckbox = document.getElementById('partial-reflection');
+  reflectionCheckbox.checked = app.partialReflection;
+  reflectionCheckbox.addEventListener('change', () => {
+    app.partialReflection = reflectionCheckbox.checked;
+    samplesCache = null;
+  });
   bind('btn-help', () => { document.getElementById('help-overlay').classList.add('show'); });
 }
 
@@ -1901,15 +2086,15 @@ function frame(time) {
     cacheFrame++;
     if (cacheFrame % 2 === 0 || !samplesCache) {
       samplesCache = generateEmission(app.raybox, app.whiteLight);
-      for (const s of samplesCache) traceRay(s, app.components);
+      for (const s of samplesCache) traceRay(s, app.components, app.partialReflection);
     }
     drawRays(ctx, view, samplesCache, app.whiteLight);
   }
   for (const c of app.components) {
-    if (c.type !== 'protractor') c.render(ctx, view);
+    if (c.type !== 'protractor') c.render(ctx, view);   // optics first
   }
   for (const c of app.components) {
-    if (c.type === 'protractor') c.render(ctx, view);
+    if (c.type === 'protractor') c.render(ctx, view);   // measurement overlays above rays/components
   }
   for (const c of app.components) {
     drawSelectionOutline(ctx, view, c);

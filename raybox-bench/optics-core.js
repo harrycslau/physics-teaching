@@ -162,7 +162,7 @@
    * LineSurface (so it participates in nearest-hit ordering) but never
    * refracts — callers flip the ray with reflect(dir, n) where n is the
    * stored outward normal oriented against the incident direction.
-   * Two-sided by default: reflect() handles either orientation.
+   * The stored normal points toward the reflective front; the back absorbs.
    */
   class MirrorSurface extends LineSurface {
     constructor(a, b) {
@@ -174,9 +174,9 @@
     normalAgainst(incident) {
       return incident.dot(this.normal) < 0 ? this.normal : this.normal.mul(-1);
     }
-    /** Law of reflection: r = d − 2(d·n)n. */
+    /** Front reflection r = d − 2(d·n)n; null means the back absorbs. */
     reflectDir(incident) {
-      return reflect(incident, this.normalAgainst(incident));
+      return incident.dot(this.normal) < 0 ? reflect(incident, this.normal) : null;
     }
     clone() { return new MirrorSurface(this.a.clone(), this.b.clone()); }
   }
@@ -217,6 +217,19 @@
     const k = 1 - eta * eta * (1 - cosi * cosi);
     if (k < 0) return null;
     return incident.mul(eta).add(normal.mul(eta * cosi - Math.sqrt(k)));
+  }
+
+  /** Power reflectances for s/p polarization at a lossless dielectric boundary.
+   * Normal points against the incident ray. TIR returns unit reflectance.
+   */
+  function fresnelReflectance(incident, normal, n1, n2) {
+    const ci = clamp(-incident.dot(normal), 0, 1);
+    const k = 1 - (n1 / n2) ** 2 * (1 - ci * ci);
+    if (k <= 0) return { s: 1, p: 1 };
+    const ct = Math.sqrt(k);
+    const rs = (n1 * ci - n2 * ct) / (n1 * ci + n2 * ct);
+    const rp = (n2 * ci - n1 * ct) / (n2 * ci + n1 * ct);
+    return { s: rs * rs, p: rp * rp };
   }
 
   // ── Cauchy dispersion ───────────────────────────────────────
@@ -477,7 +490,7 @@
     Vec2, TAU, EPSILON, deg2rad, rad2deg, clamp, transformPoint, aabbOfPoints,
     normalizeAngle, angleInSweep, raySegHit, rayCircleHit, ptInConvex, ptInPolygon,
     OpticalSurface, LineSurface, ArcSurface, MirrorSurface,
-    reflect, refractRay,
+    reflect, refractRay, fresnelReflectance,
     CAUCHY_A, CAUCHY_B, WAVELENGTHS, cauchyN, wavelengthToRGB,
     LENS_N, SOLVER_REL_TOL, lensPower,
     solveLensRadius, solveConvexRadius, solveConcaveRadius,

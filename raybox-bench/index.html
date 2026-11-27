@@ -52,6 +52,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
   <header id="toolbar">
     <button class="tbtn power" id="btn-power" title="Toggle ray box on/off">⚡ Power</button>
     <button class="tbtn" id="btn-white" title="Toggle white-light dispersion mode">☀ White</button>
+    <label class="tbtn" title="Show partial reflections at glass surfaces"><input type="checkbox" id="partial-reflection" checked> Partial reflection</label>
     <button class="tbtn radio active" id="btn-slit-none" title="No slit – continuous beam">○ None</button>
     <button class="tbtn radio" id="btn-slit-single" title="Single-slit – one ray">│ Single</button>
     <button class="tbtn radio" id="btn-slit-triple" title="Triple-slit – three rays">┃┃┃ Triple</button>
@@ -68,7 +69,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
     <button class="tbtn" id="btn-prism60" aria-label="Prism 60, equilateral" title="Equilateral prism (60°–60°–60°)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2L14.75 13.7H1.25Z"/></svg>Prism-60</button>
     <button class="tbtn" id="btn-prism90" aria-label="Prism 90, right-angle" title="Right-isosceles prism (45°–45°–90°)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 4.85L14.75 11.6H1.25Z"/></svg>Prism-90</button>
     <button class="tbtn" id="btn-semi" aria-label="Semicircular glass block" title="Semicircular glass block"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 5H14.5A6.5 6.5 0 0 1 1.5 5Z"/></svg>Semi</button>
-    <button class="tbtn" id="btn-mirror" aria-label="Plane mirror" title="Plane mirror (reflects from either side)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 1.5V14.5"/><path d="M7.5 1.5V14.5"/><path d="M3.5 14L6.5 11M3.5 10.5L6.5 7.5M3.5 7L6.5 4M3.5 3.5L5 2"/></svg>Mirror</button>
+    <button class="tbtn" id="btn-mirror" aria-label="Plane mirror" title="Plane mirror (reflective front, absorbing back)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 1.5V14.5"/><path d="M7.5 1.5V14.5"/><path d="M3.5 14L6.5 11M3.5 10.5L6.5 7.5M3.5 7L6.5 4M3.5 3.5L5 2"/></svg>Mirror</button>
     <button class="tbtn" id="btn-protractor" aria-label="Full-circle protractor" title="360° protractor (measurement overlay)"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8H14.3M8 1.7V4M12.5 3.5L11.1 4.9M4.8 14H11.2"/></svg>Protractor</button>
     <div class="sep"></div>
     <button class="tbtn" id="btn-delete" title="Delete selected component">🗑 Del</button>
@@ -104,12 +105,14 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
       <li>Click a component button in the toolbar to place it at the bench center.</li>
       <li>Lenses: <b>Convex Lens</b> and <b>Concave Lens</b>, each in three variants (A, B, C). Which variant bends light most is part of the investigation — trace a beam through each one, or check the focal length in the properties panel.</li>
       <li>Prisms: <b>Prism-60</b> (equilateral, 60°–60°–60°) and <b>Prism-90</b> (right-isosceles, 45°–45°–90°, right angle at the top).</li>
-      <li><b>Mirror</b>: a flat plane mirror (100 mm) that reflects light from either side.</li>
+      <li><b>Mirror</b>: a flat plane mirror (100 mm) that reflects light from its front; its hatched back stops light.</li>
       <li><b>Protractor</b>: a 360° measurement overlay (1° ticks; prominent outer 0–90–0 scale, smaller inner 0–360° scale, labelled every 10°). It never touches the rays; grab its rim, center hub, or baseline to move it, and read its rotation (whole degrees) in the properties panel.</li>
       <li>Drag the component body to move it.</li>
       <li>Drag the rotation handle (circle above the component) to rotate it.</li>
       <li>Click to select; press <b>Delete</b> key or the <b>🗑 Del</b> button to remove.</li>
     </ul>
+    <h3>Partial Reflection</h3>
+    <p>On by default. Shows faint reflections at glass surfaces, becoming stronger near the critical angle. Uncheck to show only the main refracted ray and total internal reflection.</p>
     <h3>Properties Panel</h3>
     <ul>
       <li>Shows the variant name, position, rotation, focal length (lenses), or refractive index.</li>
@@ -140,7 +143,7 @@ const {
   Vec2, EPSILON, rad2deg, clamp, normalizeAngle,
   ptInConvex, ptInPolygon,
   LineSurface, ArcSurface, MirrorSurface,
-  reflect, refractRay,
+  reflect, refractRay, fresnelReflectance,
   cauchyN, WAVELENGTHS, wavelengthToRGB,
   buildConvexGeometry, buildConcaveGeometry, cloneLensGeometry
 } = window.OpticsCore;
@@ -549,7 +552,7 @@ class PlaneMirror extends Component {
     const hl = length / 2;
     this.face = [new Vec2(-hl, 0), new Vec2(hl, 0)];   // local: along X, normal +Y
     this.verts = [new Vec2(-hl, -3), new Vec2(hl, -3), new Vec2(hl, 3), new Vec2(-hl, 3)];
-    this.surfaces = [new MirrorSurface(this.face[0], this.face[1])];
+    this.surfaces = [new MirrorSurface(this.face[1], this.face[0])];
   }
   containsPoint(p) {
     const lp = this.worldToLocal(p);
@@ -716,6 +719,10 @@ class RaySample {
     this.origin = origin.clone();
     this.direction = direction.clone().norm();
     this.weight = weight;
+    this.sWeight = weight / 2;
+    this.pWeight = weight / 2;
+    this.segments = [];
+    this.branches = [];
     this.wavelength = wavelength;
     this.depth = depth;
     this.path = [origin.clone()];
@@ -727,7 +734,7 @@ class RaySample {
 const MAX_DEPTH = 12;
 const MIN_WEIGHT = 0.005;
 
-function traceRay(sample, components) {
+function traceRay(sample, components, partialReflection = true) {
   while (!sample.terminated && sample.depth < MAX_DEPTH && sample.weight > MIN_WEIGHT) {
     let bestHit = null, bestT = Infinity, bestComp = null, bestSurf = null;
     for (const comp of components) {
@@ -754,13 +761,15 @@ function traceRay(sample, components) {
       }
     }
     if (!bestHit) {
-      sample.path.push(sample.origin.add(sample.direction.mul(500)));
+      const end = sample.origin.add(sample.direction.mul(500));
+      sample.segments.push({ a: sample.path[sample.path.length - 1], b: end, weight: sample.weight });
+      sample.path.push(end);
       sample.terminated = true;
       break;
     }
     const outward = bestHit.normal;
     const alignment = sample.direction.dot(outward);
-    // Plane mirror: two-sided specular reflection with the law of reflection
+    // Plane mirror: front-side specular reflection with the law of reflection
     // r = d − 2(d·n)n (shared core reflect()). Wavelength, weight and the
     // current medium are preserved; the origin is offset along the reflected
     // direction to avoid immediate self-intersection.
@@ -769,8 +778,13 @@ function traceRay(sample, components) {
         sample.origin = bestHit.point.add(sample.direction.mul(EPSILON * 10));
         continue;
       }
+      sample.segments.push({ a: sample.path[sample.path.length - 1], b: bestHit.point, weight: sample.weight });
       sample.path.push(bestHit.point);
-      sample.direction = reflect(sample.direction, alignment < 0 ? outward : outward.mul(-1));
+      if (alignment > 0) {
+        sample.terminated = true;
+        break;
+      }
+      sample.direction = reflect(sample.direction, outward);
       sample.origin = bestHit.point.add(sample.direction.mul(EPSILON * 10));
       sample.depth++;
       continue;
@@ -800,10 +814,29 @@ function traceRay(sample, components) {
     const cosi = -sample.direction.dot(interfaceNormal);
     const eta = n1 / n2;
     const k = 1 - eta * eta * (1 - cosi * cosi);
+    sample.segments.push({ a: sample.path[sample.path.length - 1], b: bestHit.point, weight: sample.weight });
     sample.path.push(bestHit.point);
     if (k < 0) {
       sample.direction = reflect(sample.direction, interfaceNormal);
     } else {
+      const R = partialReflection
+        ? fresnelReflectance(sample.direction, interfaceNormal, n1, n2)
+        : { s: 0, p: 0 };
+      const reflectedS = sample.sWeight * R.s;
+      const reflectedP = sample.pWeight * R.p;
+      if (reflectedS + reflectedP > MIN_WEIGHT && sample.depth + 1 < MAX_DEPTH) {
+        const dir = reflect(sample.direction, interfaceNormal);
+        const branch = new RaySample(bestHit.point, dir, reflectedS + reflectedP,
+                                     sample.wavelength, sample.depth + 1);
+        branch.sWeight = reflectedS;
+        branch.pWeight = reflectedP;
+        branch.currentMedium = { ...sample.currentMedium };
+        branch.origin = bestHit.point.add(dir.mul(EPSILON * 10));
+        sample.branches.push(traceRay(branch, components, partialReflection));
+      }
+      sample.sWeight -= reflectedS;
+      sample.pWeight -= reflectedP;
+      sample.weight = sample.sWeight + sample.pWeight;
       sample.direction = refractRay(sample.direction, interfaceNormal, n1, n2);
       if (entering) {
         sample.currentMedium = { type: 'glass', componentId: bestComp.id };
@@ -1008,8 +1041,21 @@ function drawRays(ctx, view, samples, whiteLight) {
     bufferCtx.clearRect(0, 0, view.screenW, view.screenH);
   }
   const isDiscrete = samples.length <= 35;
+  // Flatten only for drawing: emission count still controls beam style and
+  // normalization. Each segment keeps its power before the next boundary.
+  const strokes = [];
+  function collect(ray) {
+    if (ray.segments.length) {
+      for (const segment of ray.segments) {
+        strokes.push({ path: [segment.a, segment.b], weight: segment.weight,
+                       wavelength: ray.wavelength });
+      }
+    } else strokes.push(ray);
+    for (const branch of ray.branches) collect(branch);
+  }
+  for (const ray of samples) collect(ray);
   if (isDiscrete) {
-    for (const s of samples) {
+    for (const s of strokes) {
       const col = whiteLight ? wavelengthToRGB(s.wavelength) : { r: 255, g: 215, b: 0 };
       ctx.save();
       // White-light spectral layers are coincident before dispersion: blend
@@ -1017,8 +1063,8 @@ function drawRays(ctx, view, samples, whiteLight) {
       // last-drawn red wavelength occluding the rest (order-independent).
       // Ordinary yellow rays keep the original source-over appearance.
       ctx.globalCompositeOperation = whiteLight ? 'lighter' : 'source-over';
-      const alpha = whiteLight ? 0.15 : 0.85;
-      const glowAlpha = whiteLight ? 0.08 : 0.4;
+      const alpha = (whiteLight ? 0.15 : 0.85) * s.weight;
+      const glowAlpha = (whiteLight ? 0.08 : 0.4) * s.weight;
       ctx.strokeStyle = `rgba(${col.r},${col.g},${col.b},${alpha})`;
       ctx.lineWidth = 2;
       ctx.shadowColor = `rgba(${col.r},${col.g},${col.b},${glowAlpha})`;
@@ -1040,7 +1086,7 @@ function drawRays(ctx, view, samples, whiteLight) {
     const norm = clamp(64 / samples.length, 0.4, 2.5);
     const coreAlpha = 0.11 * norm;
     bctx.globalCompositeOperation = 'lighter';
-    for (const s of samples) {
+    for (const s of strokes) {
       const col = whiteLight ? wavelengthToRGB(s.wavelength) : { r: 255, g: 215, b: 0 };
       bctx.strokeStyle = `rgba(${col.r},${col.g},${col.b},${(s.weight * coreAlpha).toFixed(4)})`;
       bctx.lineWidth = 1.6;
@@ -1184,6 +1230,7 @@ const app = {
   selected: null,
   raybox: null,
   whiteLight: false,
+  partialReflection: true,
   undoStack: [],
   redoStack: [],
   dragging: null,
@@ -1426,6 +1473,7 @@ function onPointerMove(e) {
   } else {
     app.dragging.pos = app.dragStartPos.add(delta);
   }
+  updatePropsPanel();
 }
 
 function onPointerUp() {
@@ -1508,6 +1556,12 @@ function initToolbar() {
     app.whiteLight = !app.whiteLight;
     document.getElementById('btn-white').classList.toggle('active', app.whiteLight);
   });
+  const reflectionCheckbox = document.getElementById('partial-reflection');
+  reflectionCheckbox.checked = app.partialReflection;
+  reflectionCheckbox.addEventListener('change', () => {
+    app.partialReflection = reflectionCheckbox.checked;
+    samplesCache = null;
+  });
   bind('btn-help', () => { document.getElementById('help-overlay').classList.add('show'); });
 }
 
@@ -1531,7 +1585,7 @@ function frame(time) {
     cacheFrame++;
     if (cacheFrame % 2 === 0 || !samplesCache) {
       samplesCache = generateEmission(app.raybox, app.whiteLight);
-      for (const s of samplesCache) traceRay(s, app.components);
+      for (const s of samplesCache) traceRay(s, app.components, app.partialReflection);
     }
     drawRays(ctx, view, samplesCache, app.whiteLight);
   }

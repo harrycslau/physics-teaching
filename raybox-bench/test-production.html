@@ -389,7 +389,7 @@ function runOpticsCoreTests(ctx) {
   check(blue.b > blue.r && red.r > red.b, 'wavelengthToRGB: 450nm reads blue, 650nm reads red');
 
   // ─── 12. Plane mirror (shared core surface) ────────────────
-  log('<h2>12. MirrorSurface: law of reflection, two-sided, rotated placement</h2>');
+  log('<h2>12. MirrorSurface: law of reflection, absorbing back, rotated placement</h2>');
   var ms = new C.MirrorSurface(new C.Vec2(0, -50), new C.Vec2(0, 50));
   check(ms.mirror === true && ms.material === 'mirror', 'MirrorSurface flagged mirror');
   check(approx(ms.len, 100, 1e-12) && approx(ms.normal.x, 1, 1e-12) && approx(ms.normal.y, 0, 1e-12),
@@ -410,11 +410,10 @@ function runOpticsCoreTests(ctx) {
   check(approx(r20.y, d20.y, 1e-12) && approx(r20.x, -d20.x, 1e-12),
         'tangential component kept, normal component flipped');
   check(approx(r20.len(), 1, 1e-12), 'reflected direction stays unit length (intensity basis preserved)');
-  // Two-sidedness: head-on from each side retroreflects.
-  var fromFront = C.reflect(new C.Vec2(1, 0), ms.normalAgainst(new C.Vec2(1, 0)));
-  var fromBack = C.reflect(new C.Vec2(-1, 0), ms.normalAgainst(new C.Vec2(-1, 0)));
-  check(approx(fromFront.x, -1, 1e-12) && approx(fromBack.x, 1, 1e-12),
-        'reflects from BOTH sides (front and back head-on rays return)');
+  var fromFront = ms.reflectDir(new C.Vec2(-1, 0));
+  var fromBack = ms.reflectDir(new C.Vec2(1, 0));
+  check(approx(fromFront.x, 1, 1e-12) && fromBack === null,
+        'front reflects and back absorbs');
   // Rotated/moved placement (mirrors a moved+rotated component): face rotated
   // 30° about (60, 0) — normal at 30°, horizontal ray must reflect to 240°.
   var msw = new C.MirrorSurface(C.transformPoint(new C.Vec2(0, -50), new C.Vec2(60, 0), Math.PI / 6),
