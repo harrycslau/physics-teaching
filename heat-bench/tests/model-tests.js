@@ -70,12 +70,265 @@ function waterEnergy(grams, temp) {
   return grams * G * C.C_WATER * temp;
 }
 
+test('realistic phases exchange gradually and funnel drains warm liquid', function () {
+  const b = new HB.HeatBench('realistic');
+  const c = add(b, 'beaker'), f = add(b, 'funnel');
+  b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+  b.addIceToFunnel(f, 100, 0);
+  b.addWaterToFunnel(f, 50, 20);
+  const funnel = b.item(f), receiver = b.item(c);
+  approx(funnel.state().waterTemp, 20, 1e-9);
+  approx(funnel.state().iceMass, 100, 1e-9);
+  const initial = funnel.energy;
+  b.step(1);
+  ok(funnel.state().waterTemp < 20 && funnel.state().waterTemp > 0);
+  ok(receiver.state().waterTemp > 0);
+  // Both phases started at room temperature or below, so room adds energy.
+  ok(funnel.energy + receiver.energy >= initial);
+  ok(funnel.state().iceMass < 100);
+});
+
+test('realistic phase exchange conserves energy and freezes against cold ice', function () {
+  const b = new HB.HeatBench('realistic'), id = add(b, 'cup');
+  b.addIceTo(id, 100, -18);
+  b.addWaterTo(id, 50, 0);
+  const body = b.item(id), energy = body.energy;
+  body.exchange(1);
+  ok(body.state().iceMass > 100);
+  ok(body.state().iceTemp > -18);
+  approx(body.energy, energy, 1e-8);
+  approx(body.mass, 150, 1e-8);
+  body.exchange(1e8);
+  ok(body.state().iceTemp <= 0);
+  ok(body.state().waterTemp >= 0);
+  approx(body.energy, energy, 1e-7);
+});
+
+test('phase exchange caps at available latent heat without overshoot', function () {
+  const b = new HB.HeatBench('realistic'), id = add(b, 'cup');
+  b.addIceTo(id, 10, 0); b.addWaterTo(id, 100, 20);
+  const body = b.item(id), initial = body.energy;
+  body.exchange(1e8);
+  approx(body.state().iceMass, 0, 1e-8);
+  approx(body.state().waterTemp, initial / (110 * G * C.C_WATER), 1e-8);
+  approx(body.energy, initial, 1e-8);
+  body.empty();
+  b.addIceTo(id, 100, -100); b.addWaterTo(id, 1, 0);
+  const coldEnergy = body.energy;
+  body.exchange(1e8);
+  approx(body.state().waterMass, 0, 1e-8);
+  ok(body.state().iceTemp < 0);
+  approx(body.energy, coldEnergy, 1e-8);
+});
+
+test('realistic mixed funnel trajectory is similar for browser and larger steps', function () {
+  function run(dt) {
+    const b = new HB.HeatBench('realistic');
+    const c = add(b, 'beaker'), f = add(b, 'funnel');
+    b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+    b.addIceToFunnel(f, 100, -18);
+    b.addWaterToFunnel(f, 50, 20);
+    for (let t = 0; t < Math.round(20 / dt); t++) b.step(dt);
+    return { f: b.item(f), c: b.item(c) };
+  }
+  const small = run(1 / 60), large = run(1);
+  approx(large.f.state().iceMass, small.f.state().iceMass, 0.03);
+  approx(large.f.state().waterTemp, small.f.state().waterTemp, 0.15);
+  approx(large.c.mass, small.c.mass, 0.1);
+  approx(large.c.temp(), small.c.temp(), 0.15);
+  ok(large.f.draining && small.f.draining, 'drain indication persists');
+});
+
+test('realistic powered heating meters electrical energy and loses heat to room', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), h = add(b, 'coil');
+  electrical(b);
+  b.addWaterTo(c, 100, 20);
+  b.dropImmersion(h, b.item(c).x, b.item(c).baseY - 18);
+  b.connectHeater(h); b.setSupply(true);
+  const start = b.item(c).energy;
+  b.step(60);
+  approx(b.apparatus.joulemeter.total, 24000, 1e-6);
+  const gain = b.item(c).energy - start;
+  ok(gain < 24000 && gain > 22000, 'room loss is separate from electrical input');
+  approx(b.item(c).mass + b.item(c).boiledAway, 100, 1e-8);
+});
+
+test('realistic powered mixed sample tracks browser-step trajectory', function () {
+  function run(dt) {
+    const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), h = add(b, 'coil');
+    electrical(b);
+    b.addWaterTo(c, 100, 20); b.addIceTo(c, 50, 0);
+    b.dropImmersion(h, b.item(c).x, b.item(c).baseY - 18);
+    b.connectHeater(h); b.setSupply(true);
+    for (let n = 0; n < Math.round(30 / dt); n++) b.step(dt);
+    return { body: b.item(c), meter: b.apparatus.joulemeter.total };
+  }
+  const small = run(1 / 60), large = run(2);
+  approx(large.meter, small.meter, 1e-6);
+  approx(large.body.state().waterTemp, small.body.state().waterTemp, 0.15);
+  approx(large.body.state().iceMass, small.body.state().iceMass, 0.05);
+  approx(large.body.energy, small.body.energy, 10);
+});
+
+test('realistic steady boiling vaporizes at net electrical minus room power', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), h = add(b, 'coil');
+  electrical(b);
+  b.addWaterTo(c, 200, 100);
+  b.dropImmersion(h, b.item(c).x, b.item(c).baseY - 18);
+  b.connectHeater(h); b.setSupply(true);
+  b.step(60);
+  const body = b.item(c);
+  approx(b.apparatus.joulemeter.total, 24000, 1e-6);
+  // Glass room loss is approximately 0.8 W/K * 80 K.
+  approx(body.boiledAway, (400 - 64) * 60 / (C.L_VAPOR * G), 0.05);
+  approx(body.mass + body.boiledAway, 200, 1e-7);
+  ok(body.temp() > 99.9 && body.temp() <= 100);
+  // Exported steam carries both latent and 100 °C liquid-reference enthalpy.
+  const steamEnergy = body.boiledAway * G * (C.L_VAPOR + C.C_WATER * 100);
+  approx(body.energy + steamEnergy - waterEnergy(200, 100),
+    b.apparatus.joulemeter.total - 64 * 60, 5);
+});
+
+test('realistic substeps preserve drain indication across a complete drain', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+  b.addWaterToFunnel(f, 1, 20);
+  b.step(5);
+  approx(b.item(c).mass + b.item(c).boiledAway, 1, 1e-8);
+  ok(b.item(f).draining);
+  approx(b.item(f).drainRate, 0.2, 1e-8);
+  b.step(1 / 60);
+  eq(b.item(f).draining, false);
+});
+
+test('full funnel cube faces fit inside the cone including rotation', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker');
+  for (let n = 0; n < 30; n++) {
+    const f = add(b, 'funnel');
+    b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+    b.addIceToFunnel(f, 200, 0);
+    approx(b.item(f).mass, 200, 1e-9);
+    for (const cube of b.funnelRenderData(f).cubes) {
+      const a = cube.angle * Math.PI / 180;
+      for (const [x, y] of [[-8, -5], [-4, -9], [8, -9], [8, 5], [4, 9], [-8, 9]]) {
+        const px = cube.x + cube.scale * (x * Math.cos(a) - y * Math.sin(a));
+        const py = cube.y + cube.scale * (x * Math.sin(a) + y * Math.cos(a));
+        ok(py >= -170 - 1e-8 && py <= -44 + 1e-8,
+          'cube face fits vertically: ' + cube.id + ' y=' + py);
+        const width = py <= -62 ? 9 + (-62 - py) * 56 / 108 : 9;
+        ok(Math.abs(px) <= width + 1e-8, 'cube face fits cone sides: ' + cube.id);
+      }
+    }
+  }
+});
+
+test('realistic funnel contacts packed cubes, not empty cone gaps', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+  b.addIceToFunnel(f, 10, 0);
+  const funnel = b.item(f), cube = b.funnelRenderData(f).cubes[0];
+  ok(Number.isFinite(cube.x) && Number.isFinite(cube.y) &&
+    Number.isFinite(cube.angle) && cube.scale > 0, 'shared cube geometry');
+  eq(b.funnelIceAtPoint(funnel.x + cube.x, funnel.baseY + cube.y), funnel);
+  const packed = funnel.packedCubes();
+  eq(funnel.packedCubes(), packed, 'unchanged geometry is cached');
+  funnel.cubes[0].mass *= 0.99;
+  ok(funnel.packedCubes() !== packed, 'mass change invalidates geometry');
+  funnel.cubes[0].mass /= 0.99;
+  // Search the former continuous ice envelope for a visible gap.
+  let gap = null;
+  for (let y = HB.funnelIceSurface(funnel) + 1; y < -62 && !gap; y += 2) {
+    const width = 9 + (-62 - y) * 56 / 108;
+    for (let x = -width + 2; x < width - 2; x += 2) {
+      if (!b.funnelIceAtPoint(funnel.x + x, funnel.baseY + y)) { gap = { x, y }; break; }
+    }
+  }
+  ok(gap, 'gap in old envelope is not ice contact');
+  const t = add(b, 'thermometer');
+  b.dropThermometer(t, funnel.x + cube.x, funnel.baseY + cube.y);
+  eq(b.readThermometer(t).containerId, f);
+  b.moveThermometerRaw(t, funnel.x + gap.x, funnel.baseY + gap.y);
+  eq(b.readThermometer(t).immersed, false);
+});
+
+test('realistic funnel thermometer reads retained liquid in the stem', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+  b.addWaterToFunnel(f, 50, 20);
+  const funnel = b.item(f), t = add(b, 'thermometer');
+  ok(b.dropThermometer(t, funnel.x, funnel.baseY - 50).ok);
+  const reading = b.readThermometer(t);
+  eq(reading.containerId, f);
+  approx(reading.temp, 20, 1e-9);
+});
+
+test('realistic funnel heater stops when packed ice contact disappears', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  const h = add(b, 'coil'); electrical(b);
+  b.dropFunnel(f, b.item(c).x, b.item(c).baseY - GEOM.beaker.h);
+  b.addIceToFunnel(f, 10, 0);
+  const funnel = b.item(f), cube = b.funnelRenderData(f).cubes[0];
+  b.dropImmersion(h, funnel.x + cube.x, funnel.baseY + cube.y);
+  b.connectHeater(h); b.setSupply(true);
+  ok(b.heaterStatus(h).active);
+  b.step(30);
+  ok(b.apparatus.joulemeter.total > 0);
+  ok(b.apparatus.joulemeter.total < 400 * 30);
+  eq(b.heaterStatus(h).active, false);
+  const measured = b.apparatus.joulemeter.total;
+  b.step(1);
+  approx(b.apparatus.joulemeter.total, measured, 1e-8);
+});
+
+test('mode defaults to realistic and changing mode clears the bench', function () {
+  const b = new HB.HeatBench();
+  eq(b.mode, 'realistic');
+  add(b, 'beaker');
+  b.setMode('ideal');
+  eq(b.mode, 'ideal');
+  eq(b.items().length, 0);
+  add(b, 'cup');
+  b.reset();
+  eq(b.mode, 'ideal');
+  let threw = false;
+  try { b.setMode('invalid'); } catch (e) { threw = true; }
+  ok(threw);
+  eq(b.mode, 'ideal');
+});
+
+test('room exchange cools glass faster than foam without metering or overshoot', function () {
+  const b = new HB.HeatBench();
+  const glass = add(b, 'beaker');
+  const foam = add(b, 'cup');
+  const meter = add(b, 'joulemeter');
+  b.addWaterTo(glass, 100, 80);
+  b.addWaterTo(foam, 100, 80);
+  b.step(300);
+  const glassTemp = b.item(glass).temp();
+  const foamTemp = b.item(foam).temp();
+  ok(glassTemp >= 20 && glassTemp < foamTemp && foamTemp < 80);
+  ok(80 - glassTemp > 3 * (80 - foamTemp));
+  eq(b.item(meter).total, 0);
+  // Long enough for the insulated cup to approach room temperature.
+  b.step(60000);
+  ok(b.item(glass).temp() > 19 && b.item(glass).temp() < 20, 'evaporative cooling');
+  ok(b.item(foam).temp() > 19 && b.item(foam).temp() < 20, 'insulated evaporative cooling');
+});
+
+test('ideal mode has no ambient exchange', function () {
+  const b = new HB.HeatBench('ideal');
+  const id = add(b, 'beaker');
+  b.addWaterTo(id, 100, 80);
+  b.step(300);
+  approx(b.item(id).temp(), 80, 1e-9);
+});
+
 // ---------------------------------------------------------------------------
 // Empty bench and stable instances
 // ---------------------------------------------------------------------------
 
 test('a new bench is empty, and reset clears every apparatus and material', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   eq(b.items().length, 0, 'empty on construction');
   eq(b.thermometers.length, 0, 'no thermometers');
 
@@ -96,7 +349,7 @@ test('a new bench is empty, and reset clears every apparatus and material', func
 });
 
 test('multiple apparatus get distinct stable ids and consistent labels', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const first = add(b, 'beaker');
   eq(b.labelOf(first), 'Beaker', 'single label');
   const second = add(b, 'beaker');
@@ -120,7 +373,7 @@ test('multiple apparatus get distinct stable ids and consistent labels', functio
 });
 
 test('supply, joulemeter and balance are singletons', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   add(b, 'supply');
   add(b, 'joulemeter');
   add(b, 'balance');
@@ -130,7 +383,7 @@ test('supply, joulemeter and balance are singletons', function () {
 });
 
 test('multiple spawned vessels and supports do not overlap on the bench', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   for (const type of ['beaker', 'beaker', 'funnel', 'funnel', 'plate', 'plate']) {
     add(b, type);
   }
@@ -149,7 +402,7 @@ test('multiple spawned vessels and supports do not overlap on the bench', functi
 });
 
 test('a matched two-vessel/two-heater bench plus singletons spawns without overlaps', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   for (const type of ['beaker', 'beaker', 'coil', 'coil',
     'funnel', 'funnel', 'supply', 'joulemeter']) {
     add(b, type);
@@ -171,7 +424,7 @@ test('a matched two-vessel/two-heater bench plus singletons spawns without overl
 // ---------------------------------------------------------------------------
 
 test('heating water with the immersion heater follows E = mcΔT', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -189,7 +442,7 @@ test('heating water with the immersion heater follows E = mcΔT', function () {
 });
 
 test('meter holds its total when the supply is switched off, and zero is separate', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -219,7 +472,7 @@ test('meter holds its total when the supply is switched off, and zero is separat
 });
 
 test('disconnecting one heater stops that branch and keeps the meter total', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -242,7 +495,7 @@ test('disconnecting one heater stops that branch and keeps the meter total', fun
 });
 
 test('a dry immersion heater delivers no energy', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -260,7 +513,7 @@ test('a dry immersion heater delivers no energy', function () {
 });
 
 test('moving the immersion heater out of water immediately stops stale power', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -282,7 +535,7 @@ test('moving the immersion heater out of water immediately stops stale power', f
 });
 
 test('two heater branches run in parallel after the joulemeter and the meter sums them', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const first = add(b, 'beaker');
   const second = add(b, 'beaker');
   const imm1 = add(b, 'coil');
@@ -314,7 +567,7 @@ test('two heater branches run in parallel after the joulemeter and the meter sum
 });
 
 test('two heaters in one vessel neither double-count energy nor double evaporation', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm1 = add(b, 'coil');
   const imm2 = add(b, 'coil');
@@ -339,7 +592,7 @@ test('two heaters in one vessel neither double-count energy nor double evaporati
 // ---------------------------------------------------------------------------
 
 test('the hot plate heats a beaker sitting on it', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const plate = add(b, 'plate');
   electrical(b);
@@ -357,7 +610,7 @@ test('the hot plate heats a beaker sitting on it', function () {
 });
 
 test('two hot plates keep their own beakers and move independently', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const p1 = add(b, 'plate');
   const p2 = add(b, 'plate');
   const b1 = add(b, 'beaker');
@@ -374,7 +627,7 @@ test('two hot plates keep their own beakers and move independently', function ()
 });
 
 test('a foam cup is rejected by the hot plate and stays where it was', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'cup');
   const plate = add(b, 'plate');
   const oldX = b.item(cup).x;
@@ -390,7 +643,7 @@ test('a foam cup is rejected by the hot plate and stays where it was', function 
 });
 
 test('the hot plate needs a vessel and the beaker needs contents', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const plate = add(b, 'plate');
   electrical(b);
@@ -409,7 +662,7 @@ test('the hot plate needs a vessel and the beaker needs contents', function () {
 // ---------------------------------------------------------------------------
 
 test('tare makes the balance read the added water, and removing the vessel reads zero', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   add(b, 'balance');
   const res = b.dropContainer(beaker, b.apparatus.balance.x, b.balanceTop());
@@ -427,7 +680,7 @@ test('tare makes the balance read the added water, and removing the vessel reads
 });
 
 test('taring a loaded balance and then emptying it shows the removed mass', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   add(b, 'balance');
   b.dropContainer(beaker, b.apparatus.balance.x, b.balanceTop());
@@ -445,7 +698,7 @@ test('taring a loaded balance and then emptying it shows the removed mass', func
 // ---------------------------------------------------------------------------
 
 test('ice–water mixture stays at 0 °C until the last ice has melted', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'cup');
   const imm = add(b, 'coil');
   electrical(b);
@@ -476,7 +729,7 @@ test('ice–water mixture stays at 0 °C until the last ice has melted', functio
 });
 
 test('mixing warm water and 0 °C ice conserves mass and energy', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   b.addWaterTo(beaker, 100, C.AMBIENT);
   b.addIceTo(beaker, 20);
@@ -487,7 +740,7 @@ test('mixing warm water and 0 °C ice conserves mass and energy', function () {
   const expectedT = (waterEnergy(100, 20) - 20 * C.L_FUSION * G) / waterEnergy(120, 1);
   approx(st.temp, expectedT, 1e-9, 'mixing temperature');
 
-  const b2 = new HB.HeatBench();
+  const b2 = new HB.HeatBench('ideal');
   const beaker2 = add(b2, 'beaker');
   b2.addWaterTo(beaker2, 100, 20);
   b2.addIceTo(beaker2, 40);
@@ -498,7 +751,7 @@ test('mixing warm water and 0 °C ice conserves mass and energy', function () {
 });
 
 test('two water samples mix to the weighted mean temperature', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   b.addWaterTo(beaker, 100, 20);
   b.addWaterTo(beaker, 100, 80);
@@ -507,7 +760,7 @@ test('two water samples mix to the weighted mean temperature', function () {
 });
 
 test('cold ice starts below zero, warms to a 0 °C plateau, then melts', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   b.addIceTo(beaker, 20, -18);
 
@@ -530,7 +783,7 @@ test('cold ice starts below zero, warms to a 0 °C plateau, then melts', functio
 });
 
 test('cold ice in water conserves energy and can freeze some of the water', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'cup');
   b.addIceTo(cup, 20, -18);
   b.addWaterTo(cup, 50, 0);
@@ -544,7 +797,7 @@ test('cold ice in water conserves energy and can freeze some of the water', func
     -20 * G * C.L_FUSION + 20 * G * C.C_ICE * -18,
     1e-6, 'internal energy conserved on mixing');
 
-  const b2 = new HB.HeatBench();
+  const b2 = new HB.HeatBench('ideal');
   const beaker = add(b2, 'beaker');
   b2.addIceTo(beaker, 230, -18);
   b2.addWaterTo(beaker, 20, 20);
@@ -562,7 +815,7 @@ test('cold ice in water conserves energy and can freeze some of the water', func
 // ---------------------------------------------------------------------------
 
 test('no evaporation below 100 °C and latent-heat mass loss at the boil', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -597,7 +850,7 @@ test('no evaporation below 100 °C and latent-heat mass loss at the boil', funct
 // ---------------------------------------------------------------------------
 
 test('probe contact uses the drawn water line; practical quantities still work', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   const thermometer = add(b, 'thermometer');
@@ -624,7 +877,7 @@ test('probe contact uses the drawn water line; practical quantities still work',
 });
 
 test('immersion dry cutoff stops at the water line and meters only delivered energy', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const imm = add(b, 'coil');
   electrical(b);
@@ -648,7 +901,7 @@ test('immersion dry cutoff stops at the water line and meters only delivered ene
 });
 
 test('hot plate dry cutoff does not increment a meter', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const plate = add(b, 'plate');
   electrical(b);
@@ -673,7 +926,7 @@ test('hot plate dry cutoff does not increment a meter', function () {
 // ---------------------------------------------------------------------------
 
 test('funnel heater retains melt at full receiver and conserves energy', function () {
-  const b = new HB.HeatBench(), f = add(b, 'funnel'), h = add(b, 'coil'), c = add(b, 'beaker');
+  const b = new HB.HeatBench('ideal'), f = add(b, 'funnel'), h = add(b, 'coil'), c = add(b, 'beaker');
   electrical(b); b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c)));
   b.addWaterTo(c, 300, 0); b.addIceToFunnel(f, 100, -18);
   const funnel = b.item(f), initial = funnel.energy;
@@ -691,7 +944,7 @@ test('funnel heater retains melt at full receiver and conserves energy', functio
 });
 
 test('individual small cubes drop with their cold enthalpy only when they fit', function () {
-  const b = new HB.HeatBench(), f = add(b, 'funnel'), c = add(b, 'beaker');
+  const b = new HB.HeatBench('ideal'), f = add(b, 'funnel'), c = add(b, 'beaker');
   b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c)));
   b.addIceToFunnel(f, 11, -18); b.addWaterTo(c, 299.5, 0);
   const funnel = b.item(f), receiver = b.item(c), energy = funnel.energy + receiver.energy;
@@ -707,7 +960,7 @@ test('individual small cubes drop with their cold enthalpy only when they fit', 
 });
 
 test('parallel funnel heaters recheck contact and meter actual delivered energy', function () {
-  const b = new HB.HeatBench(), f = add(b, 'funnel'), c = add(b, 'beaker');
+  const b = new HB.HeatBench('ideal'), f = add(b, 'funnel'), c = add(b, 'beaker');
   const h1 = add(b, 'coil'), h2 = add(b, 'coil'); electrical(b);
   b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c))); b.addIceToFunnel(f, 100, 0);
   const funnel = b.item(f), initial = funnel.energy;
@@ -719,7 +972,7 @@ test('parallel funnel heaters recheck contact and meter actual delivered energy'
 });
 
 test('practical 2: weigh cold ice, then heat it in 0 °C water until the last ice', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'beaker');
   const immersion = add(b, 'coil');
   add(b, 'balance');
@@ -746,7 +999,7 @@ test('practical 2: weigh cold ice, then heat it in 0 °C water until the last ic
 });
 
 test('practical 3: weigh before and after, and compare mass lost with energy', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const immersion = add(b, 'coil');
   add(b, 'balance');
@@ -770,7 +1023,7 @@ test('practical 3: weigh before and after, and compare mass lost with energy', f
 });
 
 test('the standalone funnel drains water into a vessel and retains ice', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'beaker');
   const funnel = add(b, 'funnel');
   const drop = b.dropFunnel(funnel, b.item(cup).x, b.item(cup).baseY - GEOM.beaker.h);
@@ -803,7 +1056,7 @@ test('the standalone funnel drains water into a vessel and retains ice', functio
 });
 
 test('two funnels drain independently into their own vessels', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const c1 = add(b, 'beaker');
   const c2 = add(b, 'beaker');
   const f1 = add(b, 'funnel');
@@ -831,7 +1084,7 @@ test('two funnels drain independently into their own vessels', function () {
 });
 
 test('funnel also snaps over a beaker', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const funnel = add(b, 'funnel');
   const drop = b.dropFunnel(funnel, b.item(beaker).x, b.item(beaker).baseY - GEOM.beaker.h);
@@ -840,7 +1093,7 @@ test('funnel also snaps over a beaker', function () {
 });
 
 test('funnel water needs a vessel below it', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const funnel = add(b, 'funnel');
   const res = b.addWaterToFunnel(funnel, 50, 0);
   eq(res.ok, false, 'no target rejected');
@@ -848,7 +1101,7 @@ test('funnel water needs a vessel below it', function () {
 });
 
 test('loaded funnel remains mounted until explicitly emptied', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker'), cup = add(b, 'cup'), funnel = add(b, 'funnel');
   const plate = add(b, 'plate');
   eq(b.dropFunnel(funnel, b.item(plate).x, b.plateTop()).ok, false, 'plate rejected');
@@ -876,7 +1129,7 @@ test('loaded funnel remains mounted until explicitly emptied', function () {
 });
 
 test('the funnel follows its vessel and can be lifted off again', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'beaker');
   const funnel = add(b, 'funnel');
   add(b, 'balance');
@@ -907,14 +1160,19 @@ test('the funnel follows its vessel and can be lifted off again', function () {
 // Multiple probes and timers
 // ---------------------------------------------------------------------------
 
-test('balance rejects cups and standalone funnels but weighs a mounted funnel', function () {
-  const b = new HB.HeatBench();
+test('balance weighs cups and beakers, including a funnel mounted on a beaker', function () {
+  const b = new HB.HeatBench('ideal');
   const cup = add(b, 'cup');
   const funnel = add(b, 'funnel');
   const beaker = add(b, 'beaker');
   add(b, 'balance');
   const balance = b.apparatus.balance;
-  eq(b.dropContainer(cup, balance.x, b.balanceTop()).ok, false, 'cup rejected');
+  ok(b.dropContainer(cup, balance.x, b.balanceTop()).ok, 'cup accepted');
+  b.tareBalance();
+  b.addWaterTo(cup, 50, 20);
+  approx(b.weighing().reading, 50, 1e-9, 'water in tared cup is weighed');
+  eq(b.dropContainer(beaker, balance.x, b.balanceTop()).ok, false, 'cup occupies the pan');
+  ok(b.dropContainer(cup, 400, GEOM.scene.benchY).ok, 'cup can be removed');
   eq(b.dropFunnel(funnel, balance.x, b.balanceTop()).ok, false, 'funnel rejected');
   ok(b.dropContainer(beaker, balance.x, b.balanceTop()).ok, 'beaker accepted');
   ok(b.dropFunnel(funnel, balance.x, b.vesselMouthTop(b.item(beaker))).ok, 'funnel over beaker');
@@ -926,7 +1184,7 @@ test('balance rejects cups and standalone funnels but weighs a mounted funnel', 
 });
 
 test('multiple thermometers read their local vessels and follow moved vessels', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const beaker = add(b, 'beaker');
   const cup = add(b, 'cup');
   const plate = add(b, 'plate');
@@ -953,7 +1211,7 @@ test('multiple thermometers read their local vessels and follow moved vessels', 
 });
 
 test('multiple immersion heaters stay attached to their own vessels', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const b1 = add(b, 'beaker');
   const b2 = add(b, 'beaker');
   const i1 = add(b, 'coil');
@@ -968,7 +1226,7 @@ test('multiple immersion heaters stay attached to their own vessels', function (
 });
 
 test('each timer runs independently', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const t1 = add(b, 'timer');
   const t2 = add(b, 'timer');
   eq(b.apparatus.supply, undefined, 'timer does not require supply');
@@ -990,7 +1248,7 @@ test('each timer runs independently', function () {
 // ---------------------------------------------------------------------------
 
 test('wire plan has one red+black run per device pair/branch with matched endpoints', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const supply = add(b, 'supply');
   const meter = add(b, 'joulemeter');
   b.connectMeter(meter);
@@ -1050,14 +1308,14 @@ test('wire plan has one red+black run per device pair/branch with matched endpoi
 });
 
 test('hot plate cannot be wired', function () {
-  const b = new HB.HeatBench(); electrical(b);
+  const b = new HB.HeatBench('ideal'); electrical(b);
   const plate = add(b, 'plate');
   eq(b.connectHeater(plate), false, 'plate cannot connect');
   eq(HB.wireRuns(b).length, 1, 'only meter input');
 });
 
 test('meter input and output contacts stay distinct when supply and heaters share a side', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const supply = add(b, 'supply');
   const meter = add(b, 'joulemeter');
   b.connectMeter(meter);
@@ -1121,7 +1379,7 @@ test('meter input and output contacts stay distinct when supply and heaters shar
 // ---------------------------------------------------------------------------
 
 test('explicit routes meter only their own delivered energy and clear on removal', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   add(b, 'supply');
   const heaters = ['immersion', 'coil', 'coil'].map(k => add(b, k));
   for (const h of heaters) {
@@ -1167,7 +1425,7 @@ test('explicit routes meter only their own delivered energy and clear on removal
 });
 
 test('explicit heater destination selects kWh despite joulemeter priority', function () {
-  const b = new HB.HeatBench(), h = add(b, 'coil');
+  const b = new HB.HeatBench('ideal'), h = add(b, 'coil');
   add(b, 'supply'); add(b, 'joulemeter'); add(b, 'kwhmeter');
   ok(b.connectHeater(h, 'kwhmeter'), 'explicit kWh route');
   eq(b.item(h).connection, 'kwhmeter', 'chosen meter');
@@ -1177,7 +1435,7 @@ test('explicit heater destination selects kWh despite joulemeter priority', func
 });
 
 test('ice obstruction slows drainage and cube identities survive melting', function () {
-  const b = new HB.HeatBench(), c1 = add(b, 'beaker'), c2 = add(b, 'beaker');
+  const b = new HB.HeatBench('ideal'), c1 = add(b, 'beaker'), c2 = add(b, 'beaker');
   const f1 = add(b, 'funnel'), f2 = add(b, 'funnel');
   b.dropFunnel(f1, b.item(c1).x, b.vesselMouthTop(b.item(c1)));
   b.dropFunnel(f2, b.item(c2).x, b.vesselMouthTop(b.item(c2)));
@@ -1191,7 +1449,7 @@ test('ice obstruction slows drainage and cube identities survive melting', funct
 });
 
 test('water-only funnel drains completely and unlocks, unless receiver is full', function () {
-  const b = new HB.HeatBench(), c = add(b, 'beaker'), f = add(b, 'funnel');
+  const b = new HB.HeatBench('ideal'), c = add(b, 'beaker'), f = add(b, 'funnel');
   b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c)));
   b.addWaterToFunnel(f, 30, 20);
   const initialEnergy = b.item(f).energy;
@@ -1212,7 +1470,7 @@ test('water-only funnel drains completely and unlocks, unless receiver is full',
 });
 
 test('power settings and independent plate operation', function () {
-  const b = new HB.HeatBench();
+  const b = new HB.HeatBench('ideal');
   const p = add(b, 'plate'), h = add(b, 'immersion'), c = add(b, 'beaker');
   eq(b.setPower(h, 80), true, 'straight 80 W');
   eq(b.setPower(h, 400), false, 'straight rejects coil power');
@@ -1222,6 +1480,83 @@ test('power settings and independent plate operation', function () {
   approx(b.item(c).energy, waterEnergy(100, 20) + 1000, 1e-9, 'plate without supply');
   b.setPlate(p, false); b.step(1);
   approx(b.item(c).energy, waterEnergy(100, 20) + 1000, 1e-9, 'plate switched off');
+});
+
+test('realistic surface evaporation increases with temperature and carries energy', function () {
+  function sample(temp) {
+    const b = new HB.HeatBench('realistic'), id = add(b, 'beaker');
+    b.addWaterTo(id, 100, temp);
+    const c = b.item(id), before = c.energy;
+    b.step(0.1);
+    const dm = 100 - c.mass;
+    const ambient = 100 * G * C.C_WATER * (C.AMBIENT - temp) *
+      -Math.expm1(-0.8 * 0.1 / (100 * G * C.C_WATER));
+    const postAmbientTemp = (before + ambient) / (100 * G * C.C_WATER);
+    approx(before + ambient - c.energy,
+      dm * G * (C.C_WATER * postAmbientTemp + C.L_VAPOR), 1e-7, 'vapor enthalpy');
+    return dm;
+  }
+  const cool = sample(20), warm = sample(60), hot = sample(95);
+  ok(cool > 0 && warm > cool && hot > warm * 5, 'temperature-dependent loss');
+});
+
+test('realistic evaporation cannot freeze liquid on a long unpowered step', function () {
+  const b = new HB.HeatBench('realistic'), id = add(b, 'beaker');
+  b.addWaterTo(id, 1, 95);
+  b.step(1000);
+  const st = b.item(id).state();
+  ok(st.waterMass > 0 && st.iceMass === 0 && st.waterTemp >= 0, 'liquid remains physical');
+});
+
+test('mounted thermometer clears bottom and reads practical fills', function () {
+  for (const kind of ['beaker', 'cup']) {
+    const b = new HB.HeatBench('ideal'), id = add(b, kind), t = add(b, 'thermometer');
+    b.addWaterTo(id, 50, 20);
+    const c = b.item(id);
+    b.dropThermometer(t, c.x, c.baseY - 16);
+    ok(b.item(t).bulbY + 10 < c.baseY - 10, 'bulb clears bottom');
+    ok(b.readThermometer(t).immersed, '50 g reads');
+    b.emptyContainer(id); b.addWaterTo(id, 5, 20);
+    ok(!b.readThermometer(t).immersed, 'shallow water not immersed');
+  }
+});
+
+test('passive funnel melt presents accumulated actual drainage without changing conservation', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c)));
+  b.addIceToFunnel(f, 20, 0);
+  const funnel = b.item(f);
+  let emitted = false;
+  for (let i = 0; i < 3600; i++) {
+    b.step(1 / 60);
+    emitted = emitted || funnel.dripTime > 0;
+  }
+  ok(emitted, 'actual collected melt eventually emits a drop');
+  ok(funnel.displayDrainRate > 0, 'flow readout uses a time average');
+  approx(funnel.mass + b.item(c).mass + b.item(c).boiledAway, 20, 1e-7, 'mass including vapor conserved');
+});
+
+test('shrinking funnel cubes retain horizontal placement and settle continuously', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), f = add(b, 'funnel');
+  const h = add(b, 'coil'); electrical(b);
+  b.dropFunnel(f, b.item(c).x, b.vesselMouthTop(b.item(c)));
+  b.addIceToFunnel(f, 20, 0);
+  const funnel = b.item(f);
+  let prev = funnel.packedCubes().map(cube => Object.assign({}, cube));
+  b.dropImmersion(h, funnel.x + prev[0].x, funnel.baseY + prev[0].y);
+  b.connectHeater(h); b.setSupply(true);
+  ok(b.heaterStatus(h).active, 'heater contacts a cube');
+  for (let i = 0; i < 600; i++) {
+    b.step(1 / 60);
+    const next = funnel.packedCubes();
+    next.forEach((cube, n) => {
+      eq(cube.id, prev[n].id);
+      approx(cube.x, prev[n].x, 1e-9, 'stable horizontal position');
+      ok(Math.abs(cube.y - prev[n].y) <= 20 / 60 + 1e-8, 'bounded settling');
+    });
+    prev = next.map(cube => Object.assign({}, cube));
+  }
+  ok(b.apparatus.joulemeter.total > 0, 'powered melting occurred');
 });
 
 console.log('');

@@ -1,18 +1,19 @@
 /*
- * Heat Bench — DOM-free ideal thermal model.
+ * Heat Bench — DOM-free thermal model.
  *
  * This file contains no browser or DOM access. It is loaded as a plain
  * <script> in the browser (exposing window.HeatBench) and can be require()d
  * directly by the Node test runner.
  *
- * Model assumptions (deliberately idealised for teaching):
- *   - no heat loss to the surroundings
+ * Current model assumptions (deliberately idealised for teaching):
+ *   - ideal mode equilibrates instantly; realistic mode exchanges heat at
+ *     finite rates between phases and with the room
  *   - no heat capacity of glassware / apparatus
  *   - pure water at standard pressure
  *   - ice can enter at 0 °C or -18 °C; water at 0 °C or 20 °C
  *   - ice has its own specific heat capacity below 0 °C
  *   - melting and boiling are phase plateaus at 0 °C and 100 °C
- *   - no evaporation below 100 °C
+ *   - ideal mode has no evaporation below 100 °C
  *   - electrical energy is only delivered to a valid heater load
  *   - electrical heater branches run in parallel, optionally through a meter
  */
@@ -100,6 +101,35 @@
     return -62 - 108 * Math.sqrt(clamp(f.iceMass / f.capacity, 0, 1));
   }
 
+  // The renderer's seeded cone packing, in funnel-local coordinates. The
+  // circular footprints are conservative packing bounds, not contact shapes.
+  function packFunnelCubes(cubes, previous, dt) {
+    const placed = [];
+    return cubes.map(function (cube) {
+      // A 10 g piece is drawn smaller than its original icon so all twenty
+      // pieces at the 200 g capacity fit below the funnel mouth.
+      const scale = 0.68 * Math.cbrt(cube.mass / 10);
+      let seed = 2166136261;
+      for (const ch of String(cube.id)) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
+      const angle = ((seed >>> 0) % 17) - 8;
+      const radius = 12.5 * scale;
+      let best = null;
+      const old = previous.find(p => p.id === cube.id);
+      for (let n = 0; n <= (old ? 0 : 100); n++) {
+        const x = old ? old.x : -54 + ((n * 37 + (seed >>> 0) % 101) % 101) * 1.08;
+        let y = -62 - Math.max(0, (Math.abs(x) + radius - 9) * 108 / 56) - radius;
+        for (const other of placed) {
+          const dx = x - other.x, sum = radius + other.radius;
+          if (Math.abs(dx) < sum) y = Math.min(y, other.y - Math.sqrt(sum * sum - dx * dx));
+        }
+        if (!best || y > best.y) best = { x: x, y: y, radius: radius };
+      }
+      if (old && dt !== undefined) best.y = clamp(best.y, old.y - 20 * dt, old.y + 20 * dt);
+      placed.push(best);
+      return { id: cube.id, mass: cube.mass, x: best.x, y: best.y, angle: angle, scale: scale };
+    });
+  }
+
   function round(v, places) {
     const f = Math.pow(10, places || 0);
     return Math.round(v * f) / f;
@@ -162,9 +192,19 @@
       this.mass = 0;
       this.energy = 0;
       this.boiledAway = 0;
+      this.realistic = !!opts.realistic;
+      if (this.realistic) {
+        this.liquid = new ThermalBody({ capacity: opts.capacity });
+        this.solid = new ThermalBody({ capacity: opts.capacity });
+      }
     }
 
     state() {
+      if (this.realistic) {
+        const w = this.liquid.state(), i = this.solid.state();
+        return { mass: this.mass, waterMass: w.mass, iceMass: i.mass,
+          waterTemp: w.temp, iceTemp: i.temp, temp: w.mass ? w.temp : i.temp };
+      }
       if (this.mass <= 1e-9) {
         return { temp: null, mass: 0, waterMass: 0, iceMass: 0 };
       }
@@ -214,6 +254,11 @@
     // Evaporate any energy above the boiling point.  At 100 °C the remaining
     // energy is pure latent heat, so dm = Q / L_vapor.
     settle() {
+      if (this.realistic) {
+        this.liquid.settle();
+        this.syncPhases();
+        return;
+      }
       if (this.mass <= 1e-9) {
         this.mass = 0;
         this.energy = 0;
@@ -260,6 +305,13 @@
     // immersion contact cutoff so the joulemeter never counts more than the
     // water actually received.
     addHeat(q, minMass) {
+      if (this.realistic) {
+        const part = this.liquid.mass > 1e-9 ? this.liquid : this.solid;
+        const delivered = part.addHeat(q, minMass);
+        this.normalizeSolid();
+        this.syncPhases();
+        return delivered;
+      }
       if (!(q > 0) || this.mass <= 0) return 0;
       const allowed = Math.min(q, this.maxAbsorbableEnergy(minMass || 0));
       if (allowed <= 1e-9) return 0;
@@ -273,6 +325,11 @@
       if (this.mass + grams > this.capacity + 1e-9) {
         return { ok: false, reason: 'overflow' };
       }
+      if (this.realistic) {
+        this.liquid.addWater(grams, tempC);
+        this.syncPhases();
+        return { ok: true };
+      }
       this.mass += grams;
       this.energy += grams * CONST.G * CONST.C_WATER * tempC;
       this.settle();
@@ -284,6 +341,11 @@
       if (this.mass + grams > this.capacity + 1e-9) {
         return { ok: false, reason: 'overflow' };
       }
+      if (this.realistic) {
+        this.solid.addIce(grams, tempC);
+        this.syncPhases();
+        return { ok: true };
+      }
       this.mass += grams;
       this.energy += iceEnergy(grams, tempC);
       this.settle();
@@ -291,9 +353,54 @@
     }
 
     empty() {
+      if (this.realistic) { this.liquid.empty(); this.solid.empty(); }
       this.mass = 0;
       this.energy = 0;
       this.boiledAway = 0;
+    }
+
+    syncPhases() {
+      this.mass = this.liquid.mass + this.solid.mass;
+      this.energy = this.liquid.energy + this.solid.energy;
+      this.boiledAway = this.liquid.boiledAway + this.solid.boiledAway;
+    }
+
+    normalizeSolid() {
+      const st = this.solid.state();
+      if (st.waterMass > 0) {
+        const melted = st.waterMass;
+        const energy = st.iceMass > 0 ? 0 : this.solid.energy;
+        this.solid.mass -= melted;
+        this.solid.energy -= energy;
+        this.liquid.mass += melted;
+        this.liquid.energy += energy;
+      }
+    }
+
+    exchange(dt) {
+      const w = this.liquid, i = this.solid;
+      if (!w.mass || !i.mass) return;
+      const wt = w.state().temp, it = i.state().temp;
+      const delta = wt - it;
+      if (delta <= 0) return;
+      // At 0 °C liquid may freeze at the cold interface, releasing latent
+      // heat; neither phase is permitted to cross its phase boundary.
+      const latent = CONST.G * CONST.L_FUSION;
+      // No more heat than the liquid can supply by cooling/freezing, or
+      // the solid can absorb before it is entirely liquid at zero degrees.
+      const q = Math.min(2 * delta * dt, w.energy + w.mass * latent, -i.energy);
+      if (!(q > 0)) return;
+      w.energy -= q;
+      i.energy += q;
+      if (w.energy < 0) {
+        const frozen = Math.min(w.mass, -w.energy / (CONST.G * CONST.L_FUSION));
+        w.mass -= frozen;
+        w.energy += frozen * CONST.G * CONST.L_FUSION;
+        i.mass += frozen;
+        i.energy -= frozen * CONST.G * CONST.L_FUSION;
+      }
+      this.normalizeSolid();
+      this.syncPhases();
     }
   }
 
@@ -309,12 +416,26 @@
       this.nextCubeId = 1;
       this.draining = false;
       this.drainRate = 0; // g/s during the latest step
+      this._packedCubes = [];
+      this.displayDrainRate = 0;
+      this.showDraining = false;
+      this.dripMass = 0;
+      this.dripTime = 0;
+    }
+
+    packedCubes() {
+      if (this._packedCubes.length !== this.cubes.length ||
+          this.cubes.some((cube, n) => cube.id !== this._packedCubes[n].id ||
+            cube.mass !== this._packedCubes[n].mass)) {
+        this._packedCubes = packFunnelCubes(this.cubes, this._packedCubes, 0);
+      }
+      return this._packedCubes;
     }
 
     get iceMass() { return this.state().iceMass; }
     get iceEnergy() {
       const st = this.state();
-      return iceEnergy(st.iceMass, st.temp);
+      return iceEnergy(st.iceMass, this.realistic ? st.iceTemp : st.temp);
     }
 
     // Equilibrium changes all retained pieces proportionally. Frozen water is
@@ -360,6 +481,11 @@
       this.cubes = [];
       this.draining = false;
       this.drainRate = 0;
+      this.displayDrainRate = 0;
+      this.showDraining = false;
+      this.dripMass = 0;
+      this.dripTime = 0;
+      this._packedCubes = [];
     }
   }
 
@@ -368,8 +494,20 @@
   // ---------------------------------------------------------------------------
 
   class HeatBench {
-    constructor() {
+    constructor(mode) {
+      this.mode = mode === undefined ? 'realistic' : mode;
+      if (!['ideal', 'realistic'].includes(this.mode)) throw new Error('Invalid thermal mode');
       this.reset();
+    }
+
+    // Switching modes clears the bench rather than converting thermal states.
+    setMode(mode) {
+      if (!['ideal', 'realistic'].includes(mode)) throw new Error('Invalid thermal mode');
+      if (mode !== this.mode) {
+        this.mode = mode;
+        this.reset();
+      }
+      return this;
     }
 
     reset() {
@@ -503,6 +641,7 @@
           id: id,
           emptyMass: g.emptyMass,
           capacity: g.capacity,
+          realistic: this.mode === 'realistic',
           x: spot,
           baseY: benchY
         });
@@ -516,6 +655,7 @@
           id: id,
           emptyMass: g.emptyMass,
           capacity: g.capacity,
+          realistic: this.mode === 'realistic',
           x: spot,
           baseY: benchY
         });
@@ -721,7 +861,6 @@
       const balance = this.apparatus.balance;
       if (!balance) return null;
       for (const c of this.containers()) {
-        if (c.kind !== 'beaker') continue;
         if (Math.abs(c.baseY - this.balanceTop()) < 2 &&
             Math.abs(c.x - balance.x) < 80) {
           return c;
@@ -819,10 +958,7 @@
         snapX = balance.x;
         snapY = panTop;
         const occupant = this.balanceItem();
-        if (c.kind !== 'beaker') {
-          valid = false;
-          message = 'Only a glass beaker can go on the balance.';
-        } else if (occupant && occupant.id !== c.id) {
+        if (occupant && occupant.id !== c.id) {
           valid = false;
           message = 'The balance already has something on it.';
         }
@@ -880,11 +1016,14 @@
       const state = f.state();
       const contacts = this.thermometers.concat(this.heaters().filter(
         h => h.kind === 'immersion' || h.kind === 'coil'
-      )).filter(item => this.funnelIceAtPoint(item.x,
-        item.kind === 'thermometer' ? item.bulbY : item.tipY) === f)
+      )).filter(item => {
+        const y = item.kind === 'thermometer' ? item.bulbY : item.tipY;
+        return this.funnelIceAtPoint(item.x, y) === f ||
+          (item.kind === 'thermometer' && this.funnelWaterAtPoint(item.x, y) === f);
+      })
         .map(item => item.id);
       return {
-        cubes: f.cubes.map(cube => ({ id: cube.id, mass: cube.mass })),
+        cubes: f.packedCubes().map(cube => Object.assign({}, cube)),
         waterMass: state.waterMass,
         waterLevel: clamp(state.waterMass / f.capacity, 0, 1),
         draining: f.draining,
@@ -940,7 +1079,7 @@
           target: 'balance',
           targetId: balance.id,
           valid: false,
-          message: 'Only a glass beaker can go on the balance.',
+          message: 'Mount the funnel on a beaker before weighing it.',
           snapX: balance.x,
           snapY: panTop
         };
@@ -1073,8 +1212,34 @@
     funnelIceAtPoint(x, y) {
       return this.funnels().find(function (f) {
         const localY = y - f.baseY;
+        if (f.realistic) {
+          const localX = x - f.x;
+          const coneWidth = localY <= -62 ? 9 + (-62 - localY) * 56 / 108 : 9;
+          if (localY < -173 || localY > -41 || Math.abs(localX) > coneWidth + 3) return false;
+          // Rotated cube's 16 x 18 SVG bounds, expanded by a 3 px probe
+          // tip; packing's larger circles leave real gaps between pieces.
+          return f.packedCubes().some(function (cube) {
+            const a = cube.angle * Math.PI / 180;
+            const dx = localX - cube.x, dy = localY - cube.y;
+            const cx = dx * Math.cos(a) + dy * Math.sin(a);
+            const cy = -dx * Math.sin(a) + dy * Math.cos(a);
+            const ex = Math.max(0, Math.abs(cx) - 8 * cube.scale);
+            const ey = Math.max(0, Math.abs(cy) - 9 * cube.scale);
+            return ex * ex + ey * ey <= 9;
+          });
+        }
         return f.iceMass > 1e-9 && localY > funnelIceSurface(f) + 1e-6 &&
           localY <= -62 && Math.abs(x - f.x) <= 9 + (-62 - localY) * 56 / 108;
+      }) || null;
+    }
+
+    funnelWaterAtPoint(x, y) {
+      return this.funnels().find(function (f) {
+        if (!f.realistic || f.state().waterMass <= 1e-9) return false;
+        const localY = y - f.baseY;
+        const surface = -62 - 108 * Math.sqrt(clamp(f.state().waterMass / f.capacity, 0, 1));
+        const width = localY <= -62 ? 9 + (-62 - localY) * 56 / 108 : 9;
+        return localY >= surface && localY <= -44 && Math.abs(x - f.x) <= width;
       }) || null;
     }
 
@@ -1102,7 +1267,7 @@
     dropThermometer(id, x, bulbY) {
       const t = this.item(id);
       if (!t || t.kind !== 'thermometer') return { ok: false, reason: 'missing' };
-      const f = this.funnelIceAtPoint(x, bulbY);
+      const f = this.funnelIceAtPoint(x, bulbY) || this.funnelWaterAtPoint(x, bulbY);
       if (f) {
         t.attachedTo = f.id; t.attachOffsetX = x - f.x; t.attachDepth = f.baseY - bulbY;
         t.x = x; t.bulbY = bulbY;
@@ -1112,7 +1277,7 @@
       if (c) {
         t.attachedTo = c.id;
         t.attachOffsetX = clamp(x - c.x, -(GEOM[c.kind].w / 2 - 22), GEOM[c.kind].w / 2 - 22);
-        t.attachDepth = 16;
+        t.attachDepth = this.thermometerDepth(c);
         t.x = c.x + t.attachOffsetX;
         t.bulbY = c.baseY - t.attachDepth;
         return { ok: true, containerId: c.id };
@@ -1121,6 +1286,12 @@
       t.x = clamp(x, 60, GEOM.scene.w - 132);
       t.bulbY = clamp(bulbY, 196, GEOM.scene.benchY - 8);
       return { ok: false };
+    }
+
+    thermometerDepth(c) {
+      // Bulb radius is 10 px; leave clearance above the drawn bottom.
+      const fill = this.waterFill(c);
+      return Math.max(24, Math.min(45, (10 - fill.surfaceLocal) / 2 + 10));
     }
 
     moveThermometerRaw(id, x, bulbY) {
@@ -1216,7 +1387,9 @@
         return { immersed: false, temp: null, containerId: null };
       }
       const f = this.funnelIceAtPoint(t.x, t.bulbY);
-      if (f) return { immersed: true, temp: f.state().temp, containerId: f.id };
+      if (f) return { immersed: true, temp: f.realistic ? f.state().iceTemp : f.state().temp, containerId: f.id };
+      const wetFunnel = this.funnelWaterAtPoint(t.x, t.bulbY);
+      if (wetFunnel) return { immersed: true, temp: wetFunnel.state().waterTemp, containerId: wetFunnel.id };
       const c = this.containerAtPoint(t.x, t.bulbY);
       if (!c) return { immersed: false, temp: null, containerId: null };
       const st = c.state();
@@ -1231,7 +1404,7 @@
       if (bulbLocal <= fill.surfaceLocal + 1e-6) {
         return { immersed: false, temp: null, containerId: c.id, aboveLiquid: true, fill: fill };
       }
-      return { immersed: true, temp: st.temp, containerId: c.id, fill: fill };
+      return { immersed: true, temp: c.realistic ? st.waterTemp : st.temp, containerId: c.id, fill: fill };
     }
 
     // ----- materials -----------------------------------------------------------
@@ -1277,7 +1450,7 @@
       if (funnel && funnel.kind === 'funnel') funnel.empty();
     }
 
-    // Pouring equilibrates immediately, but liquid remains until a step drains it.
+    // Liquid remains until a step drains it.
     addWaterToFunnel(funnelRef, grams, tempC) {
       if (typeof funnelRef === 'number') {
         tempC = grams; grams = funnelRef; funnelRef = null;
@@ -1601,7 +1774,30 @@
     // ----- stepping ------------------------------------------------------------
 
     step(dt) {
-      if (!(dt > 0)) return this.electricalStatus();
+      if (!(dt > 0) || !Number.isFinite(dt)) return this.electricalStatus();
+      // Keep the browser's 1/60 s path allocation-free. Larger realistic
+      // steps interleave all processes at most 0.25 s apart; Ideal is unchanged.
+      if (this.mode !== 'realistic' || dt <= 0.25) return this._step(dt);
+      const count = Math.ceil(dt / 0.25);
+      const slice = dt / count;
+      const funnels = this.funnels();
+      const drained = funnels.map(() => 0);
+      let status;
+      for (let n = 0; n < count; n++) {
+        const current = this._step(slice);
+        if (n === 0) status = current;
+        for (let i = 0; i < funnels.length; i++) {
+          drained[i] += funnels[i].drainRate * slice;
+        }
+      }
+      for (let i = 0; i < funnels.length; i++) {
+        funnels[i].draining = drained[i] > 0;
+        funnels[i].drainRate = drained[i] / dt;
+      }
+      return status;
+    }
+
+    _step(dt) {
       this.time += dt;
 
       for (const item of this.itemsOfKind('timer')) {
@@ -1619,10 +1815,15 @@
         if (branch.target.kind === 'funnel') {
           const f = branch.target;
           const depth = Math.max(0, (f.baseY - heater.tipY - 62) / 108);
-          const minIce = f.capacity * depth * depth;
-          const warming = Math.max(0, -f.mass * CONST.G * CONST.L_FUSION - f.energy);
+          const minIce = f.realistic ? 0 : f.capacity * depth * depth;
+          const solid = f.realistic ? f.solid : f;
+          const warming = Math.max(0, -solid.mass * CONST.G * CONST.L_FUSION - solid.energy);
+          // Realistic contact is rechecked after each bounded substep against
+          // the packed cubes; the old continuous-envelope depth cutoff is
+          // only valid for Ideal. Never deliver beyond the remaining ice.
           delivered = Math.min(q, warming + Math.max(0, f.iceMass - minIce) * CONST.G * CONST.L_FUSION);
-          f.energy += delivered;
+          solid.energy += delivered;
+          if (f.realistic) { f.normalizeSolid(); f.syncPhases(); }
           f.syncCubes();
         } else {
           const minMass = (branch.kind === 'immersion' || branch.kind === 'coil')
@@ -1641,10 +1842,16 @@
         // Individual pieces no larger than 1 g fit through the outlet.
         for (const cube of f.cubes.slice()) {
           if (cube.mass > 1 + 1e-9 || cube.mass > receiver.capacity - receiver.mass + 1e-9) continue;
-          const energy = iceEnergy(cube.mass, f.state().temp);
-          f.mass -= cube.mass; f.energy -= energy;
-          receiver.mass += cube.mass; receiver.energy += energy;
-          receiver.settle();
+          const temp = f.realistic ? f.state().iceTemp : f.state().temp;
+          const energy = iceEnergy(cube.mass, temp);
+          if (f.realistic) {
+            f.solid.mass -= cube.mass; f.solid.energy -= energy; f.syncPhases();
+            receiver.addIce(cube.mass, temp);
+          } else {
+            f.mass -= cube.mass; f.energy -= energy;
+            receiver.mass += cube.mass; receiver.energy += energy;
+            receiver.settle();
+          }
           f.cubes.splice(f.cubes.indexOf(cube), 1);
         }
         const st = f.state();
@@ -1653,13 +1860,66 @@
         const rate = 4 * Math.sqrt(Math.min(1, st.waterMass / 20)) / (1 + st.iceMass / 20);
         const amount = Math.min(st.waterMass, room, rate * dt);
         if (amount > 0) {
-          const energy = amount * CONST.G * CONST.C_WATER * st.temp;
-          f.mass -= amount; f.energy -= energy;
-          receiver.mass += amount; receiver.energy += energy;
-          receiver.settle();
+          const temp = f.realistic ? st.waterTemp : st.temp;
+          const energy = amount * CONST.G * CONST.C_WATER * temp;
+          if (f.realistic) {
+            f.liquid.mass -= amount; f.liquid.energy -= energy; f.syncPhases();
+            receiver.addWater(amount, temp);
+          } else {
+            f.mass -= amount; f.energy -= energy;
+            receiver.mass += amount; receiver.energy += energy;
+            receiver.settle();
+          }
           f.draining = true; f.drainRate = amount / dt;
         }
         if (f.mass <= 0) { f.mass = 0; f.energy = 0; }
+      }
+      if (this.mode === 'realistic') {
+        // Conductance in W/K: foam insulates better than glass. Ambient
+        // exchange is not electrical input and must not affect either meter.
+        const conductance = { beaker: 0.8, cup: 0.15, funnel: 0.6 };
+        for (const body of this.containers().concat(this.funnels())) {
+          body.exchange(dt);
+          const st = body.state();
+          if (!st.mass) continue;
+          const part = st.waterMass > 0 ? body.liquid : body.solid;
+          const partState = part.state();
+          const capacity = part.mass * CONST.G *
+            (st.waterMass > 0 ? CONST.C_WATER : CONST.C_ICE);
+          const fraction = -Math.expm1(-conductance[body.kind] * dt / capacity);
+          const q = capacity * (CONST.AMBIENT - partState.temp) * fraction;
+          part.energy += q;
+          body.normalizeSolid();
+          body.syncPhases();
+          if (body.kind === 'funnel') body.syncCubes();
+        }
+        // Open vessel surface evaporation carries liquid sensible energy and
+        // latent heat away. Bound by available sensible energy so a large
+        // step cannot manufacture ice or negative liquid energy.
+        for (const body of this.containers()) {
+          const liquid = body.liquid;
+          if (!liquid.mass || liquid.energy <= 0) continue;
+          const temp = liquid.state().temp;
+          const rate = 0.00002 * Math.exp(Math.max(0, temp - 20) / 14);
+          const vaporEnergy = CONST.G * (CONST.C_WATER * temp + CONST.L_VAPOR);
+          const dm = Math.min(rate * dt, liquid.mass, liquid.energy / vaporEnergy);
+          liquid.mass -= dm;
+          liquid.energy -= dm * vaporEnergy;
+          liquid.boiledAway += dm;
+          body.syncPhases();
+        }
+      }
+      for (const f of this.funnels()) {
+        f.displayDrainRate += (f.drainRate - f.displayDrainRate) * -Math.expm1(-dt / 2);
+        if (f.displayDrainRate >= 0.005) f.showDraining = true;
+        else if (f.displayDrainRate < 0.003) f.showDraining = false;
+        f.dripMass += f.drainRate * dt;
+        f.dripTime = Math.max(0, f.dripTime - dt);
+        if (f.dripMass >= 0.05 && f.dripTime === 0) {
+          f.dripMass %= 0.05;
+          f.dripTime = 0.4;
+        }
+        f._packedCubes = packFunnelCubes(f.cubes, f._packedCubes, dt);
       }
       this._lastStatus = status;
       return status;

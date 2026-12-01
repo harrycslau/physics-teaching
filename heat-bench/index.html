@@ -15,6 +15,13 @@
       <p class="task">An open bench for heating, melting and boiling experiments. Start with an empty bench, add the apparatus you need, arrange it, connect the circuit and take your own measurements.</p>
     </div>
     <div class="controls">
+      <label class="mode-control">Model
+        <select id="thermal-mode" aria-describedby="mode-warning">
+          <option value="realistic" selected>Realistic</option>
+          <option value="ideal">Ideal</option>
+        </select>
+      </label>
+      <span id="mode-warning" class="mode-warning">Changing model clears the bench.</span>
       <button id="btn-speed" type="button" aria-pressed="false" title="Run the experiment faster">Speed 1×</button>
       <button id="btn-hint" type="button" aria-expanded="false">Hint</button>
       <button id="btn-reset" type="button">Reset bench</button>
@@ -144,7 +151,7 @@
           <li>Weigh ice in a funnel mounted on a beaker, then heat it and collect the meltwater.</li>
           <li>At a steady boil, compare the energy supplied with the mass lost over the same interval.</li>
         </ol>
-        <p class="note">Ideal model: no heat loss, no apparatus heat capacity, pure water at standard pressure. Choose your own quantities and methods.</p>
+        <p class="note">Realistic: water and ice exchange heat over time and exchange heat with the surroundings; foam insulates better than glass. Meters measure electrical energy only. Ideal: instant equilibration and no ambient exchange, for comparison. Both use pure water at standard pressure.</p>
       </details>
     </aside>
   </main>

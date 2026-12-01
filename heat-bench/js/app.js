@@ -54,6 +54,7 @@
   const hintBtn = document.getElementById('btn-hint');
   const resetBtn = document.getElementById('btn-reset');
   const speedBtn = document.getElementById('btn-speed');
+  const modeSel = document.getElementById('thermal-mode');
   const toolbar = document.getElementById('toolbar');
   const materialTarget = document.getElementById('material-target');
   const addWaterBtn = document.getElementById('btn-add-water');
@@ -133,14 +134,7 @@
   }
 
   function waterColor(temp) {
-    if (temp === null) return '#7cc4e8';
-    const t = clamp(temp / 100, 0, 1);
-    const cold = [126, 199, 235];
-    const hot = [235, 139, 96];
-    const mix = cold.map(function (v, i) {
-      return Math.round(v + (hot[i] - v) * Math.pow(t, 1.5));
-    });
-    return 'rgb(' + mix.join(',') + ')';
+    return '#7ec7eb';
   }
 
   function labelOf(itemOrId) {
@@ -181,7 +175,11 @@
     if (st.waterMass > 0.05) bits.push('water');
     if (st.iceMass > 0.05) bits.push('ice');
     let text = bits.join(' + ') || 'Empty';
-    if (st.temp !== null) text += ' at ' + fmtTemp(st.temp);
+    if (st.waterMass > 0.05 && st.iceMass > 0.05 && MODEL.mode === 'realistic') {
+      text += ' · water ' + fmtTemp(st.waterTemp) + ' · ice ' + fmtTemp(st.iceTemp);
+    } else if (bits.length && st.temp !== null) {
+      text += ' at ' + fmtTemp(MODEL.mode === 'realistic' && st.iceMass > 0.05 && st.waterMass <= 0.05 ? st.iceTemp : st.temp);
+    }
     return text;
   }
 
@@ -189,7 +187,10 @@
     const st = f.state();
     const data = MODEL.funnelRenderData(f.id);
     return 'Solid ice: ' + fmtMass(st.iceMass) + ' · Retained liquid: ' +
-      fmtMass(data.waterMass) + (st.temp !== null ? ' · ' + fmtTemp(st.temp) : '');
+      fmtMass(data.waterMass) + (MODEL.mode === 'realistic' && st.iceMass > 0.05 && st.waterMass > 0.05
+        ? ' · ice ' + fmtTemp(st.iceTemp) + ' · water ' + fmtTemp(st.waterTemp)
+        : (st.iceMass > 0.05 && MODEL.mode === 'realistic' ? ' · ' + fmtTemp(st.iceTemp)
+          : (st.waterMass > 0.05 && st.temp !== null ? ' · ' + fmtTemp(st.temp) : '')));
   }
 
   function funnelLocation(f) {
@@ -508,6 +509,12 @@
         r: 2.2, fill: 'rgba(255,255,255,0.9)', opacity: 0
       }, bubbles));
     }
+    const vaporNodes = [];
+    for (let i = 0; i < 3; i++) {
+      vaporNodes.push(el('circle', {
+        r: 4 + i, fill: '#d6eaf2', opacity: 0
+      }, g));
+    }
 
     const label = sceneLabel(16);
     attachDrag(g, item);
@@ -518,6 +525,7 @@
       surface: surface,
       iceNodes: iceNodes,
       bubbleNodes: bubbleNodes,
+      vaporNodes: vaporNodes,
       kind: kind,
       label: label,
       labelRow: 16
@@ -562,7 +570,7 @@
         continue;
       }
       const x = -30 + i * 20;
-      const y = surfaceY + 2 + Math.sin(ui.timeAnim * 1.8 + i) * 2;
+      const y = showWater ? surfaceY - 3 + Math.sin(ui.timeAnim * 1.8 + i) * 2 : bottom - 12;
       node.setAttribute('opacity', 1);
       node.setAttribute('transform',
         'translate(' + x + ',' + y + ') rotate(' + ((i % 2 ? 13 : -11) + Math.sin(ui.timeAnim + i) * 3) + ')' +
@@ -570,20 +578,29 @@
     }
 
     const branches = MODEL.branchForTarget(c.id);
-    const boiling = st.temp !== null && st.temp >= 99.5 && st.waterMass > 1 &&
+    const boiling = st.temp !== null && st.temp >= 99.9 && st.waterMass > 1 &&
       branches.length > 0;
+    const activity = MODEL.mode === 'realistic' && st.waterMass > 1 && st.temp !== null
+      ? clamp((st.temp - 60) / 40, 0, 1) : 0;
     for (let i = 0; i < view.bubbleNodes.length; i++) {
       const node = view.bubbleNodes[i];
-      if (!boiling) {
+      if (!boiling && activity <= 0) {
         node.setAttribute('opacity', 0);
         continue;
       }
-      const span = Math.max(20, bottom - surfaceY - 8);
-      const y = bottom - 8 - ((ui.timeAnim * 46 + i * 21) % span);
+      const span = boiling ? Math.max(1, bottom - surfaceY - 8) : 5 + activity * 10;
+      const y = boiling ? bottom - 8 - ((ui.timeAnim * 46 + i * 21) % span)
+        : surfaceY + ((ui.timeAnim * 10 + i * 4) % span);
       node.setAttribute('cx', -24 + i * 16 + Math.sin(ui.timeAnim * 3 + i) * 5);
       node.setAttribute('cy', y);
-      node.setAttribute('opacity', 0.55 + (i % 2) * 0.25);
+      node.setAttribute('opacity', boiling ? 0.55 + (i % 2) * 0.25 : activity * 0.55);
     }
+    view.vaporNodes.forEach(function (node, i) {
+      const phase = (ui.timeAnim * 12 + i * 13) % 38;
+      node.setAttribute('cx', -18 + i * 18 + Math.sin(ui.timeAnim + i) * 4);
+      node.setAttribute('cy', surfaceY - 5 - phase);
+      node.setAttribute('opacity', activity * 0.45 * (1 - phase / 38));
+    });
 
     view.bounds = {
       x: c.x - w / 2 - 6,
@@ -656,12 +673,12 @@
     const height = 108 * Math.sqrt(data.waterLevel);
     view.water.setAttribute('y', -62 - height);
     view.water.setAttribute('height', height + 18);
-    view.water.setAttribute('visibility', data.waterMass > 1e-9 ? 'visible' : 'hidden');
+    view.water.setAttribute('visibility', data.waterMass > 0.05 ? 'visible' : 'hidden');
     const ids = new Set(data.cubes.map(function (cube) { return cube.id; }));
     for (const [id, node] of view.cubes) {
       if (!ids.has(id)) { node.remove(); view.cubes.delete(id); }
     }
-    data.cubes.forEach(function (cube, i) {
+    data.cubes.forEach(function (cube) {
       let node = view.cubes.get(cube.id);
       if (!node) {
         node = el('g', { 'data-cube-id': cube.id }, view.ice);
@@ -672,15 +689,11 @@
         el('path', { d: 'M-5,-2 L-5,4', stroke: '#fff', 'stroke-width': 1.5, opacity: 0.8 }, node);
         view.cubes.set(cube.id, node);
       }
-      let row = 0, index = i;
-      while (index > row) { index -= ++row; }
-      const x = (index - row / 2) * 18;
-      const y = -73 - row * 17;
-      const scale = Math.cbrt(cube.mass / 10);
-      node.setAttribute('transform', 'translate(' + x + ',' + y + ') scale(' + scale + ')');
+      node.setAttribute('transform', 'translate(' + cube.x + ',' + cube.y + ') rotate(' +
+        cube.angle + ') scale(' + cube.scale + ')');
     });
-    const phase = (ui.timeAnim * Math.min(5, 0.6 + data.drainRate * 2)) % 1;
-    view.drip.setAttribute('opacity', data.draining && phase < 0.8 ? 1 : 0);
+    const phase = 1 - f.dripTime / 0.4;
+    view.drip.setAttribute('opacity', f.dripTime > 0 ? 1 : 0);
     view.drip.setAttribute('transform', 'translate(0,' + (2 + phase * 28) + ')');
     view.bounds = { x: f.x - 70, y: f.baseY - 178, w: 140, h: 186 };
   }
@@ -1506,7 +1519,8 @@
     if (kind === 'funnel') {
       setLive('sel-funnel-contents', funnelContents(item));
       const data = MODEL.funnelRenderData(item.id);
-      setLive('sel-funnel-drip', data.draining ? 'Dripping: ' + data.drainRate.toFixed(2) + ' g/s' : 'Dripping: stopped');
+      setLive('sel-funnel-drip', item.showDraining
+        ? 'Dripping: ' + Math.max(0.01, item.displayDrainRate).toFixed(2) + ' g/s' : 'Dripping: stopped');
       setLive('sel-funnel-location', funnelLocation(item));
       return;
     }
@@ -1583,7 +1597,7 @@
         '<button type="button" class="connect" data-action="tare">Tare</button>' +
         '<button type="button" class="ghost danger" data-action="remove">Put away</button>' +
         '</div>' +
-        '<p class="panel-note">Put a beaker on the pan, then tare it before adding material.</p>';
+        '<p class="panel-note">Put a beaker or foam cup on the pan, then tare it before adding material.</p>';
     } else if (kind === 'timer') {
       selectionTitle.textContent = labelOf(item);
       selectionBody.innerHTML =
@@ -1998,7 +2012,7 @@
       d.candidateId = c ? c.id : null;
       if (c) {
         const offset = clamp(targetX - c.x, -(GEOM[c.kind].w / 2 - 22), GEOM[c.kind].w / 2 - 22);
-        MODEL.moveThermometerRaw(d.id, c.x + offset, c.baseY - 16);
+        MODEL.moveThermometerRaw(d.id, c.x + offset, c.baseY - MODEL.thermometerDepth(c));
       } else {
         MODEL.moveThermometerRaw(d.id, targetX, targetY);
       }
@@ -2111,6 +2125,21 @@
   }
 
   function setupTopBar() {
+    modeSel.value = MODEL.mode;
+    modeSel.addEventListener('change', function () {
+      if (MODEL.items().length && !window.confirm('Changing the model clears the bench. Continue?')) {
+        modeSel.value = MODEL.mode;
+        return;
+      }
+      MODEL.setMode(modeSel.value);
+      ui.selected = null;
+      ui.drag = null;
+      syncViews();
+      renderPinned();
+      renderSelectionPanel();
+      updateMaterialTarget();
+      showToast('Model changed; bench cleared.');
+    });
     resetBtn.addEventListener('click', function () {
       MODEL.reset();
       ui.selected = null;

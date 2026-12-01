@@ -19,7 +19,9 @@ stay compact enough to fit a narrow panel.
 
 ## What students can do
 
-The bench starts empty. Add apparatus from the toolbar; **Reset bench** clears it again.
+The bench starts empty in **Realistic** mode. Choose **Ideal** for comparison using
+the model selector; changing mode clears the bench after confirmation if it is occupied.
+Add apparatus from the toolbar; **Reset bench** clears it again but retains the mode.
 Everything except the power supply, joulemeter, kWh meter and balance can be added more than once.
 
 - Add any number of beakers, foam cups, filter funnels, hot plates, immersion heaters, coil heaters,
@@ -53,7 +55,7 @@ Everything except the power supply, joulemeter, kWh meter and balance can be add
   connection. They heat a beaker independently of the power supply.
 - Each thermometer reads the water or retained funnel ice it touches, or shows **Not immersed**.
   Pin thermometers and meters to keep their readings in the **Instruments** area.
-- The balance can be tared. Put a glass beaker on the pan, tare it, then add material
+- The balance can be tared. Put a beaker or foam cup on the pan, tare it, then add material
   to weigh water or ice by itself.
 - A loaded funnel stays mounted: move its beaker to move it, or use **Empty** before removing the funnel or beaker.
 - Each timer runs independently. Start, stop and reset a timer from the bench or its
@@ -95,8 +97,8 @@ Everything except the power supply, joulemeter, kWh meter and balance can be add
 - **Power supply / meters:** heaters can connect directly to the supply or through either meter.
   Connect each meter upstream to the supply explicitly. Each meter counts only energy delivered
   by its own branches, including when heaters share a vessel in the same tick.
-- **Balance:** weighs a glass beaker and its contents, including a funnel mounted on it
-  and any retained ice. It does not add the mass of an inserted probe to the reading.
+- **Balance:** weighs a foam cup or glass beaker and its contents, including a funnel
+  mounted on a beaker and anything it retains. It does not add the mass of an inserted probe to the reading.
   Tare with the empty beaker and any mounted funnel in place for a direct
   material mass.
 - **Wiring:** each device pair/branch has one paired red-and-black cable run. Red joins the
@@ -106,10 +108,13 @@ Everything except the power supply, joulemeter, kWh meter and balance can be add
 
 ## Model assumptions (`js/thermal.js`)
 
-The thermal model is deliberately ideal and DOM-free:
+The DOM-free model offers two teaching approximations:
 
-- ideal insulation: no heat exchange with the 20 °C ambient surroundings and no heat
-  capacity of glassware or apparatus; ice does not melt spontaneously in ambient air;
+- Realistic mode exchanges heat over finite time between water and ice and with the
+  20 °C surroundings. A foam cup exchanges heat more slowly than a glass beaker.
+  Water and ice can temporarily have different temperatures; the contents panel shows both.
+- Ideal mode equilibrates water and ice immediately and has no ambient heat exchange.
+- Neither mode includes the heat capacity of glassware or apparatus.
 - pure water at standard pressure;
 - water enters at 20 °C or 0 °C; ice enters at 0 °C or −18 °C;
 - ice has a specific heat capacity of 2100 J kg⁻¹ K⁻¹ below 0 °C, so cold ice warms to
@@ -117,15 +122,20 @@ The thermal model is deliberately ideal and DOM-free:
 - a mixture of cold ice and liquid water conserves internal energy and may freeze some of
   that water;
 - melting and boiling are phase plateaus at 0 °C and 100 °C;
-- no evaporation below 100 °C;
-- energy and mass are conserved through warming, melting, mixing, freezing, draining and
-  boiling;
+- Ideal mode has no evaporation below 100 °C; Realistic mode includes gradual
+  surface evaporation from open beakers and cups, increasing with temperature.
+  Escaping vapor carries sensible and latent energy, cooling the liquid;
+  this is separate from bulk boiling at 100 °C;
+- energy and mass are accounted for through warming, melting, mixing, freezing, draining and
+  boiling, including ambient energy exchange in realistic mode;
 - above 100 °C, extra energy goes into latent heat and the mass lost is consistent with
   the energy supplied;
 - the immersion element and thermometer bulb use the same fill geometry as the drawn
-  water surface: at or above the line they are not immersed;
+  water surface: at or above the line they are not immersed. Mounted thermometer
+  bulbs clear the bottom and read the bulk liquid when the water is deep enough;
 - retained funnel ice stores its own internal energy across weighing, moving and draining;
-- each meter counts only energy actually absorbed by its connected heaters before the element
+- each meter counts electrical energy only, not energy exchanged with the surroundings;
+  it counts energy actually absorbed by its connected heaters before the element
   is exposed; hot plates are not metered; multiple heaters use the same thermal state
   and do not double-count evaporation energy.
 
