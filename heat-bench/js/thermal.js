@@ -41,6 +41,7 @@
     beaker: { w: 140, h: 175, emptyMass: 95, capacity: 300 },
     cup: { w: 110, h: 140, emptyMass: 6, capacity: 250 },
     funnel: { w: 130, h: 170, emptyMass: 70, capacity: 200 },
+    lid: { w: 140, h: 18, emptyMass: 30, capacity: 20 },
     plate: { w: 200, h: 42 },
     immersion: { w: 36, h: 185 },
     coil: { w: 36, h: 185 },
@@ -59,6 +60,7 @@
     plate: { x: 700 },
     cup: { x: 900 },
     funnel: { x: 1070 },
+    lid: { x: 1070 },
     balance: { x: 1250 },
     timer: { x: 1410 },
     immersion: { x: 610 },
@@ -75,6 +77,7 @@
     beaker: 'Beaker',
     cup: 'Foam cup',
     funnel: 'Filter funnel',
+    lid: 'Vented lid',
     plate: 'Hot plate',
     immersion: 'Immersion heater',
     coil: 'Coil heater',
@@ -575,6 +578,15 @@
       return this.itemsOfKind('funnel');
     }
 
+    lids() {
+      return this.itemsOfKind('lid');
+    }
+
+    lidFor(ref) {
+      const c = this.item(ref);
+      return c ? this.lids().find(l => l.targetId === c.id) || null : null;
+    }
+
     labelOf(ref) {
       const item = this.item(ref);
       if (!item) return '';
@@ -659,6 +671,16 @@
           x: spot,
           baseY: benchY
         });
+        return { ok: true, id: id };
+      }
+
+      if (type === 'lid') {
+        const id = this.nextId(type);
+        this.apparatus[id] = {
+          kind: type, id: id, x: this.freeSpot(g.w, DEFAULTS.lid.x),
+          baseY: benchY, targetId: null, emptyMass: g.emptyMass,
+          capacity: g.capacity, pendingMass: 0, captureRate: 0, drainRate: 0
+        };
         return { ok: true, id: id };
       }
 
@@ -768,7 +790,7 @@
       const g = GEOM[kind];
       if (!g) return null;
 
-      if (CONTAINER_KINDS.indexOf(kind) >= 0 || kind === 'funnel') {
+      if (CONTAINER_KINDS.indexOf(kind) >= 0 || kind === 'funnel' || kind === 'lid') {
         if (Math.abs(item.baseY - benchY) > 1) return null;
         return { x: item.x, w: g.w };
       }
@@ -1066,8 +1088,8 @@
         return {
           target: 'vessel',
           targetId: vessel.id,
-          valid: true,
-          message: '',
+          valid: !this.lidFor(vessel),
+          message: this.lidFor(vessel) ? 'Remove the lid first.' : '',
           snapX: vessel.x,
           snapY: this.vesselMouthTop(vessel) + FUNNEL_MOUTH_OFFSET
         };
@@ -1132,6 +1154,65 @@
       return { ok: true, preview: preview };
     }
 
+    // Lid coordinates use baseY at the vessel mouth when mounted.
+    previewLidDrop(ref, x, baseY) {
+      const lid = this.item(ref);
+      if (!lid || lid.kind !== 'lid') return null;
+      let vessel = null, best = Infinity;
+      for (const c of this.containers()) {
+        const d = Math.abs(x - c.x);
+        if (d < 80 && d < best && Math.abs(baseY - this.vesselMouthTop(c)) <= 100) {
+          vessel = c; best = d;
+        }
+      }
+      if (vessel) {
+        const occupied = this.funnels().some(f => f.targetId === vessel.id) ||
+          this.lids().some(l => l.targetId === vessel.id && l.id !== lid.id);
+        return { target: 'vessel', targetId: vessel.id, valid: !occupied,
+          message: occupied ? 'The vessel mouth is occupied.' : '',
+          snapX: vessel.x, snapY: this.vesselMouthTop(vessel) };
+      }
+      return { target: 'bench', targetId: null, valid: true, message: '',
+        snapX: clamp(x, 80, GEOM.scene.w - 80), snapY: GEOM.scene.benchY };
+    }
+
+    // Pending liquid stays on a detached lid, including when the receiver is full.
+    moveLidRaw(ref, x, baseY) {
+      const lid = this.item(ref);
+      if (!lid || lid.kind !== 'lid') return false;
+      lid.targetId = null;
+      lid.captureRate = lid.drainRate = 0;
+      lid.x = clamp(Number.isFinite(x) ? x : lid.x, 80, GEOM.scene.w - 80);
+      lid.baseY = clamp(Number.isFinite(baseY) ? baseY : GEOM.scene.benchY, 176, GEOM.scene.benchY);
+      return true;
+    }
+
+    dropLid(ref, x, baseY) {
+      const preview = this.previewLidDrop(ref, x, baseY);
+      if (!preview) return { ok: false, reason: 'missing' };
+      if (!preview.valid) return { ok: false, reason: preview.target, message: preview.message, preview: preview };
+      const lid = this.item(ref);
+      let returnedMass = 0;
+      const receiver = this.item(lid.targetId);
+      if (preview.target === 'bench' && receiver && lid.pendingMass > 0) {
+        const amount = Math.min(lid.pendingMass, Math.max(0, receiver.capacity - receiver.mass));
+        if (amount > 0 && receiver.addWater(amount, CONST.BOILING).ok) {
+          lid.pendingMass -= amount;
+          returnedMass = amount;
+        }
+      }
+      lid.x = preview.snapX; lid.baseY = preview.snapY; lid.targetId = preview.targetId;
+      lid.captureRate = lid.drainRate = 0;
+      return { ok: true, preview: preview, returnedMass: returnedMass };
+    }
+
+    lidRenderData(ref) {
+      const lid = this.item(ref);
+      if (!lid || lid.kind !== 'lid') return null;
+      return { targetId: lid.targetId, pendingMass: lid.pendingMass,
+        capacity: lid.capacity, captureRate: lid.captureRate, drainRate: lid.drainRate };
+    }
+
     movePlate(ref, x) {
       const plate = this.item(ref);
       if (!plate || plate.kind !== 'plate') return;
@@ -1179,6 +1260,12 @@
           funnel.baseY = GEOM.scene.benchY;
         }
       }
+      for (const lid of this.lids()) {
+        if (lid.targetId === containerId) {
+          lid.targetId = null; lid.baseY = GEOM.scene.benchY;
+          lid.captureRate = lid.drainRate = 0;
+        }
+      }
     }
 
     _moveAttachedItems(container) {
@@ -1199,6 +1286,12 @@
           funnel.x = container.x;
           funnel.baseY = container.baseY - GEOM[container.kind].h + FUNNEL_MOUTH_OFFSET;
           this._moveAttachedItems(funnel);
+        }
+      }
+      for (const lid of this.lids()) {
+        if (lid.targetId === container.id) {
+          lid.x = container.x;
+          lid.baseY = this.vesselMouthTop(container);
         }
       }
     }
@@ -1726,6 +1819,9 @@
       for (const funnel of this.funnels()) {
         if (funnel.targetId === item.id) gross += funnel.grossMass();
       }
+      for (const lid of this.lids()) {
+        if (lid.targetId === item.id) gross += lid.emptyMass + lid.pendingMass;
+      }
       return {
         present: true,
         gross: gross,
@@ -1782,6 +1878,8 @@
       const slice = dt / count;
       const funnels = this.funnels();
       const drained = funnels.map(() => 0);
+      const lids = this.lids();
+      const captured = lids.map(() => 0), lidDrained = lids.map(() => 0);
       let status;
       for (let n = 0; n < count; n++) {
         const current = this._step(slice);
@@ -1789,10 +1887,18 @@
         for (let i = 0; i < funnels.length; i++) {
           drained[i] += funnels[i].drainRate * slice;
         }
+        for (let i = 0; i < lids.length; i++) {
+          captured[i] += lids[i].captureRate * slice;
+          lidDrained[i] += lids[i].drainRate * slice;
+        }
       }
       for (let i = 0; i < funnels.length; i++) {
         funnels[i].draining = drained[i] > 0;
         funnels[i].drainRate = drained[i] / dt;
+      }
+      for (let i = 0; i < lids.length; i++) {
+        lids[i].captureRate = captured[i] / dt;
+        lids[i].drainRate = lidDrained[i] / dt;
       }
       return status;
     }
@@ -1802,6 +1908,21 @@
 
       for (const item of this.itemsOfKind('timer')) {
         if (item.running) item.elapsed += dt;
+      }
+
+      for (const lid of this.lids()) {
+        lid.captureRate = lid.drainRate = 0;
+        const receiver = this.item(lid.targetId);
+        if (this.mode !== 'realistic' || !receiver) continue;
+        // Condensation releases latent heat to the lid/room, not the water.
+        // Return stored liquid at 100 °C over a short characteristic lag.
+        const amount = Math.min(lid.pendingMass,
+          Math.max(lid.pendingMass * -Math.expm1(-dt / 2), 0.01 * dt),
+          Math.max(0, receiver.capacity - receiver.mass));
+        if (amount > 0 && receiver.addWater(amount, CONST.BOILING).ok) {
+          lid.pendingMass -= amount;
+          lid.drainRate = amount / dt;
+        }
       }
 
       const status = this.electricalStatus();
@@ -1828,7 +1949,15 @@
         } else {
           const minMass = (branch.kind === 'immersion' || branch.kind === 'coil')
             ? this.immersionMinMass(heater, branch.target) : 0;
+          const beforeBoiled = branch.target.boiledAway;
           delivered = branch.target.addHeat(q, minMass);
+          const lid = this.mode === 'realistic' && this.lidFor(branch.target);
+          if (lid) {
+            const captured = Math.min(Math.max(0, branch.target.boiledAway - beforeBoiled) * 0.85,
+              Math.max(0, lid.capacity - lid.pendingMass));
+            lid.pendingMass += captured;
+            lid.captureRate += captured / dt;
+          }
         }
         if (this.apparatus[heater.connection] && this.apparatus[heater.connection].kind !== 'supply') {
           this.apparatus[heater.connection].total += delivered;
@@ -1886,7 +2015,8 @@
           const partState = part.state();
           const capacity = part.mass * CONST.G *
             (st.waterMass > 0 ? CONST.C_WATER : CONST.C_ICE);
-          const fraction = -Math.expm1(-conductance[body.kind] * dt / capacity);
+          const covered = body.kind !== 'funnel' && this.lidFor(body);
+          const fraction = -Math.expm1(-conductance[body.kind] * (covered ? 0.65 : 1) * dt / capacity);
           const q = capacity * (CONST.AMBIENT - partState.temp) * fraction;
           part.energy += q;
           body.normalizeSolid();
@@ -1900,7 +2030,8 @@
           const liquid = body.liquid;
           if (!liquid.mass || liquid.energy <= 0) continue;
           const temp = liquid.state().temp;
-          const rate = 0.00002 * Math.exp(Math.max(0, temp - 20) / 14);
+          const rate = 0.00002 * Math.exp(Math.max(0, temp - 20) / 14) *
+            (this.lidFor(body) ? 0.3 : 1);
           const vaporEnergy = CONST.G * (CONST.C_WATER * temp + CONST.L_VAPOR);
           const dm = Math.min(rate * dt, liquid.mass, liquid.energy / vaporEnergy);
           liquid.mass -= dm;

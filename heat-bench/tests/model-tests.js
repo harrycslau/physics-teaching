@@ -1559,6 +1559,136 @@ test('shrinking funnel cubes retain horizontal placement and settle continuously
   ok(b.apparatus.joulemeter.total > 0, 'powered melting occurred');
 });
 
+function lidExperiment(mode, kind, covered, temperature) {
+  const b = new HB.HeatBench(mode), c = add(b, kind);
+  const lid = covered ? add(b, 'lid') : null;
+  const h = add(b, 'immersion');
+  electrical(b);
+  b.addWaterTo(c, 200, temperature);
+  if (lid) ok(b.dropLid(lid, b.item(c).x, b.vesselMouthTop(b.item(c))).ok);
+  b.dropImmersion(h, b.item(c).x, b.item(c).baseY - 18);
+  b.connectHeater(h, 'joulemeter'); b.setSupply(true);
+  return { b, c: b.item(c), lid: lid && b.item(lid) };
+}
+
+test('powered covered warmup is faster and foam remains better insulated', function () {
+  const glass = lidExperiment('realistic', 'beaker', false, 60);
+  const covered = lidExperiment('realistic', 'beaker', true, 60);
+  const foam = lidExperiment('realistic', 'cup', true, 60);
+  for (const e of [glass, covered, foam]) e.b.step(300);
+  ok(covered.c.temp() > glass.c.temp(), 'covered glass warms faster');
+  ok(foam.c.temp() > covered.c.temp(), 'covered foam insulates better');
+  for (const e of [glass, covered, foam]) approx(e.b.apparatus.joulemeter.total, 12000, 1e-6);
+});
+
+test('lid captures bulk vapor, drains without mass loss and slows balance loss', function () {
+  const open = lidExperiment('realistic', 'beaker', false, 100);
+  const covered = lidExperiment('realistic', 'beaker', true, 100);
+  for (const e of [open, covered]) {
+    e.b.setPower('immersion', 80);
+    add(e.b, 'balance');
+    e.b.dropContainer(e.c.id, e.b.apparatus.balance.x, e.b.balanceTop());
+    e.b.tareBalance();
+    e.b.step(30);
+  }
+  ok(covered.lid.pendingMass > 0 && covered.lid.captureRate > 0 && covered.lid.drainRate > 0);
+  ok(covered.b.weighing().reading > open.b.weighing().reading, 'less mass escaped');
+  approx(covered.b.weighing().gross, covered.c.grossMass() + covered.lid.emptyMass + covered.lid.pendingMass, 1e-8);
+  approx(covered.b.apparatus.joulemeter.total, 2400, 1e-6);
+  // With the heater off, internal drainage alone conserves assembly mass;
+  // ambient evaporation is still an external loss.
+  covered.b.setSupply(false);
+  const pending = covered.lid.pendingMass, mass = covered.c.mass + pending;
+  covered.b.step(0.25);
+  ok(covered.lid.pendingMass < pending);
+  ok(mass - (covered.c.mass + covered.lid.pendingMass) < 0.001, 'only surface evaporation leaves assembly');
+});
+
+test('lid placement, packing and retention on detach and removal', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker');
+  const l = add(b, 'lid'), l2 = add(b, 'lid'), f = add(b, 'funnel');
+  const vessel = b.item(c), mouth = () => b.vesselMouthTop(vessel);
+  ok(b.dropLid(l, vessel.x, mouth()).ok);
+  eq(b.dropLid(l2, vessel.x, mouth()).ok, false);
+  eq(b.dropFunnel(f, vessel.x, mouth()).ok, false);
+  b.moveContainerRaw(c, 700, 600);
+  eq(b.item(l).x, 700); eq(b.item(l).baseY, mouth());
+  b.item(l).pendingMass = 2;
+  b.addWaterTo(c, 300, 20);
+  b.moveLidRaw(l, 300, 400);
+  approx(b.item(l).pendingMass, 2);
+  ok(b.dropFunnel(f, vessel.x, mouth()).ok);
+  eq(b.dropLid(l, vessel.x, mouth()).ok, false);
+  b.dropFunnel(f, 300, GEOM.scene.benchY);
+  ok(b.dropLid(l, vessel.x, mouth()).ok);
+  b.step(2);
+  ok(b.item(l).pendingMass > 1.9999, 'only evaporated room can receive condensate');
+  const retained = b.item(l).pendingMass;
+  ok(b.removeApparatus(c));
+  eq(b.item(l).targetId, null);
+  approx(b.item(l).pendingMass, retained);
+  const receiver = add(b, 'cup');
+  const cup = b.item(receiver);
+  ok(b.dropLid(l, cup.x, b.vesselMouthTop(cup)).ok);
+  const initialMass = cup.mass + b.item(l).pendingMass;
+  b.step(20);
+  approx(cup.mass + b.item(l).pendingMass + cup.boiledAway, initialMass, 1e-8,
+    'return conserves mass accounting for evaporation');
+  eq(b.item(l).pendingMass, 0, 'last drops finish in finite time');
+  ok(b.removeApparatus(l), 'drained lid can be put away');
+  const wet = add(b, 'lid');
+  ok(b.dropLid(wet, cup.x, b.vesselMouthTop(cup)).ok);
+  b.item(wet).pendingMass = 2;
+  const before = cup.mass;
+  ok(b.removeApparatus(wet), 'wet lid can be put away');
+  eq(b.item(wet), null);
+  approx(cup.mass, before, 1e-8, 'putting away does not return condensate');
+  b.reset();
+  eq(b.items().length, 0);
+});
+
+test('moving a mounted lid to the bench returns condensate up to capacity', function () {
+  const b = new HB.HeatBench('realistic'), c = add(b, 'beaker'), l = add(b, 'lid');
+  const vessel = b.item(c), lid = b.item(l);
+  b.addWaterTo(c, 100, 20);
+  ok(b.dropLid(l, vessel.x, b.vesselMouthTop(vessel)).ok);
+  lid.pendingMass = 2;
+  const mass = vessel.mass, energy = vessel.energy;
+  const result = b.dropLid(l, 80, GEOM.scene.benchY);
+  ok(result.ok);
+  approx(result.returnedMass, 2);
+  approx(vessel.mass, mass + 2);
+  approx(vessel.energy, energy + 2 * C.G * C.C_WATER * C.BOILING, 1e-6);
+  approx(lid.pendingMass, 0);
+
+  ok(b.dropLid(l, vessel.x, b.vesselMouthTop(vessel)).ok);
+  b.addWaterTo(c, vessel.capacity - vessel.mass - 1, 20);
+  lid.pendingMass = 2;
+  const fullResult = b.dropLid(l, 80, GEOM.scene.benchY);
+  approx(fullResult.returnedMass, 1);
+  approx(lid.pendingMass, 1);
+  approx(vessel.mass, vessel.capacity);
+  ok(b.dropLid(l, vessel.x, b.vesselMouthTop(vessel)).ok);
+  const fullEnergy = vessel.energy;
+  const noRoom = b.dropLid(l, 80, GEOM.scene.benchY);
+  approx(noRoom.returnedMass, 0);
+  approx(lid.pendingMass, 1);
+  approx(vessel.energy, fullEnergy);
+});
+
+test('ideal lid adds mass but has no thermal effects', function () {
+  const a = lidExperiment('ideal', 'beaker', false, 100);
+  const b = lidExperiment('ideal', 'beaker', true, 100);
+  a.b.step(30); b.b.step(30);
+  approx(a.c.mass, b.c.mass, 1e-9);
+  approx(a.c.energy, b.c.energy, 1e-9);
+  approx(b.lid.pendingMass, 0);
+  approx(a.b.apparatus.joulemeter.total, b.b.apparatus.joulemeter.total, 1e-9);
+  add(b.b, 'balance');
+  b.b.dropContainer(b.c.id, b.b.apparatus.balance.x, b.b.balanceTop());
+  approx(b.b.weighing().gross, b.c.grossMass() + b.lid.emptyMass, 1e-9);
+});
+
 console.log('');
 console.log('Results: ' + passed + ' passed, ' + failed + ' failed');
 if (failed) {

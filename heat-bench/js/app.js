@@ -17,6 +17,7 @@
     beaker: 'Beaker',
     cup: 'Foam cup',
     funnel: 'Filter funnel',
+    lid: 'Vented lid',
     plate: 'Hot plate',
     immersion: 'Heater',
     coil: 'Coil',
@@ -41,7 +42,8 @@
     iceTemp: 0,
     timeAnim: 0,
     toastTimer: null,
-    toolbarSig: ''
+    toolbarSig: '',
+    lidKey: null
   };
 
   // ---------------------------------------------------------------------------
@@ -408,7 +410,7 @@
   function updateSceneLabel(node, item, row) {
     const items = MODEL.itemsOfKind(item.kind);
     setText(node, items.length > 1 ? String(items.indexOf(item) + 1) : '');
-    const y = item.kind === 'funnel' ? item.baseY - 176 :
+    const y = item.kind === 'funnel' ? item.baseY - 176 : item.kind === 'lid' ? item.baseY - 20 :
       CONTAINER_KINDS.indexOf(item.kind) >= 0 ? item.baseY - GEOM[item.kind].h - 6 :
       (item.tipY || item.bulbY || item.baseY) - 10;
     node.setAttribute('transform', 'translate(' + (item.x + GEOM[item.kind].w / 2 + 8) + ',' + y + ')');
@@ -611,6 +613,34 @@
   }
 
   // ----- filter funnel -------------------------------------------------------
+
+  function buildLid(item) {
+    const g = el('g', { class: 'apparatus', role: 'button' }, funnelLayer);
+    hitRect(g, -70, -18, 140, 20);
+    deco(el('path', { d: 'M-70,-2 Q-68,-12 -55,-14 L55,-14 Q68,-12 70,-2 Z',
+      fill: 'url(#gMetal)', stroke: '#718994', 'stroke-width': 2 }, g));
+    deco(el('path', { d: 'M-17,-14 L-12,-19 L12,-19 L17,-14 M-9,-11 h6 M3,-11 h6',
+      fill: 'none', stroke: '#526b76', 'stroke-width': 2, 'stroke-linecap': 'round' }, g));
+    const condensate = deco(el('path', { d: 'M-45,-1 Q0,6 45,-1', fill: 'none',
+      stroke: '#42a9d3', 'stroke-width': 3, opacity: 0 }, g));
+    const drip = deco(el('path', { d: 'M0,-4 C-3,0 -4,2 -4,4 A4,4 0 0 0 4,4 C4,2 3,0 0,-4 Z',
+      fill: '#38a5d6', opacity: 0 }, g));
+    const label = sceneLabel(0);
+    attachDrag(g, item);
+    return { group: g, label: label, condensate: condensate, drip: drip, bounds: null };
+  }
+
+  function updateLid(view, lid) {
+    const data = MODEL.lidRenderData(lid.id);
+    setXY(view.group, lid.x, lid.baseY);
+    setGroupLabel(view, lid, '. Drag onto a beaker or foam cup.');
+    updateSceneLabel(view.label, lid, 0);
+    view.condensate.setAttribute('opacity', data.pendingMass > 1e-9 || data.captureRate > 0 ? 0.9 : 0);
+    const draining = data.targetId && data.drainRate > 0;
+    view.drip.setAttribute('opacity', draining ? 1 : 0);
+    view.drip.setAttribute('transform', 'translate(0,' + (draining ? 4 + (ui.timeAnim * 25 % 25) : 4) + ')');
+    view.bounds = { x: lid.x - 70, y: lid.baseY - 19, w: 140, h: 21 };
+  }
 
   function buildFunnel(item) {
     const g = el('g', {
@@ -1254,6 +1284,9 @@
       } else if (item.kind === 'funnel') {
         view = ensureView(item.id, function () { return buildFunnel(item); }, funnelLayer);
         updateFunnel(view, item);
+      } else if (item.kind === 'lid') {
+        view = ensureView(item.id, function () { return buildLid(item); }, funnelLayer);
+        updateLid(view, item);
       } else if ((item.kind === 'immersion' || item.kind === 'coil')) {
         view = ensureView(item.id, function () { return buildImmersion(item); }, probeLayer);
         updateImmersion(view, item);
@@ -1388,6 +1421,20 @@
     while (dropLayer.firstChild) dropLayer.removeChild(dropLayer.firstChild);
     if (!ui.drag) return;
 
+    if (ui.drag.kind === 'lid') {
+      const p = ui.drag.preview;
+      if (!p || p.target !== 'vessel') return;
+      const c = MODEL.item(p.targetId);
+      if (!c) return;
+      const g = GEOM[c.kind];
+      el('ellipse', { cx: c.x, cy: c.baseY - g.h, rx: g.w / 2, ry: 8,
+        class: p.valid ? 'drop-valid' : 'drop-invalid' }, dropLayer);
+      const label = el('text', { x: c.x, y: c.baseY - g.h - 24, 'text-anchor': 'middle',
+        class: 'drop-label' + (p.valid ? '' : ' bad') }, dropLayer);
+      label.textContent = p.valid ? 'On ' + labelOf(c).toLowerCase() : 'Mouth occupied';
+      return;
+    }
+
     if (ui.drag.kind === 'funnel') {
       const p = ui.drag.preview;
       if (!p || p.target === 'bench') return;
@@ -1403,7 +1450,7 @@
           x: c.x, y: c.baseY - g.h - 10, 'text-anchor': 'middle',
           class: 'drop-label' + (p.valid ? '' : ' bad')
         }, dropLayer);
-        label.textContent = 'Over ' + labelOf(c).toLowerCase();
+        label.textContent = p.valid ? 'Over ' + labelOf(c).toLowerCase() : (p.message || 'Mouth occupied');
       } else if (p.target === 'balance' && MODEL.apparatus.balance) {
         const bal = MODEL.apparatus.balance;
         el('rect', {
@@ -1522,6 +1569,12 @@
       setLive('sel-funnel-drip', item.showDraining
         ? 'Dripping: ' + Math.max(0.01, item.displayDrainRate).toFixed(2) + ' g/s' : 'Dripping: stopped');
       setLive('sel-funnel-location', funnelLocation(item));
+      return;
+    }
+    if (kind === 'lid') {
+      const data = MODEL.lidRenderData(item.id);
+      setLive('sel-lid-location', data.targetId ? 'On ' + labelOf(data.targetId).toLowerCase() : 'On the bench');
+      setLive('sel-lid-water', 'Condensate: ' + fmtMass(data.pendingMass));
       return;
     }
     if (CONTAINER_KINDS.indexOf(kind) >= 0) {
@@ -1644,6 +1697,13 @@
         '<button type="button" class="ghost danger" data-action="remove">Put away</button>' +
         '</div>' +
         '<p class="panel-note">Place the funnel over a beaker before adding water or ice. Move the beaker to move a loaded funnel, and weigh the combination on the balance.</p>';
+    } else if (kind === 'lid') {
+      selectionTitle.textContent = labelOf(item);
+      selectionBody.innerHTML =
+        '<p class="sel-status" id="sel-lid-location"></p>' +
+        '<p class="sel-sub" id="sel-lid-water"></p>' +
+        '<div class="row"><button type="button" class="ghost danger" data-action="remove">Put away</button></div>';
+      updateSelectionLive();
     } else if (CONTAINER_KINDS.indexOf(kind) >= 0) {
       selectionTitle.textContent = labelOf(item);
       selectionBody.innerHTML =
@@ -1667,12 +1727,14 @@
       btn.addEventListener('click', function () {
         const action = btn.getAttribute('data-action');
         if (action === 'remove') {
+          const wetLid = item.kind === 'lid' && item.pendingMass > 1e-9;
           if (!MODEL.removeApparatus(item.id)) {
             showToast('Empty the funnel before putting it or its beaker away.');
             return;
           }
           select(null);
           syncViews();
+          if (wetLid) showToast('Lid and its condensate put away.');
         } else if (action === 'empty') {
           MODEL.emptyContainer(item.id);
           renderSelectionPanel();
@@ -1862,7 +1924,7 @@
   // ---------------------------------------------------------------------------
 
   function updateToolbarState() {
-    const kinds = ['immersion', 'coil', 'plate', 'beaker', 'cup', 'funnel', 'supply',
+    const kinds = ['immersion', 'coil', 'plate', 'beaker', 'cup', 'funnel', 'lid', 'supply',
       'joulemeter', 'kwhmeter', 'thermometer', 'balance', 'timer'];
     const sig = kinds.map(function (kind) {
       return MODEL.itemsOfKind(kind).length;
@@ -1922,16 +1984,17 @@
     if (evt.button !== undefined && evt.button !== 0) return;
     const item = MODEL.item(id);
     if (!item) return;
+    ui.lidKey = null;
     select(item.id);
     const p = toLocal(bench, evt);
     let refX;
     let refY;
     let origin = null;
 
-    if (CONTAINER_KINDS.indexOf(item.kind) >= 0 || item.kind === 'funnel') {
+    if (CONTAINER_KINDS.indexOf(item.kind) >= 0 || item.kind === 'funnel' || item.kind === 'lid') {
       refX = item.x;
       refY = item.baseY;
-      origin = { x: item.x, baseY: item.baseY };
+      origin = { x: item.x, baseY: item.baseY, targetId: item.targetId };
     } else if (item.kind === 'thermometer') {
       refX = item.x;
       refY = item.bulbY;
@@ -1992,6 +2055,12 @@
       } else {
         MODEL.moveFunnelRaw(d.id, targetX, targetY);
       }
+    } else if (d.kind === 'lid') {
+      const preview = MODEL.previewLidDrop(d.id, targetX, targetY);
+      d.preview = preview;
+      MODEL.moveLidRaw(d.id, preview && preview.valid ? preview.snapX : targetX,
+        preview && preview.valid ? preview.snapY : targetY);
+      item.targetId = d.origin.targetId;
     } else if (d.kind === 'plate') {
       MODEL.movePlate(d.id, targetX);
     } else if (d.kind === 'balance') {
@@ -2037,6 +2106,19 @@
         showToast(res.message);
         if (d.origin) MODEL.dropFunnel(d.id, d.origin.x, d.origin.baseY);
       }
+    } else if (d.kind === 'lid') {
+      const res = evt.type === 'pointercancel' ? null :
+        MODEL.dropLid(d.id, d.moved ? p.x - d.offsetX : d.origin.x,
+          d.moved ? p.y - d.offsetY : d.origin.baseY);
+      if (!res || !res.ok) {
+        if (res && res.message) showToast(res.message);
+        MODEL.moveLidRaw(d.id, d.origin.x, d.origin.baseY);
+        MODEL.item(d.id).targetId = d.origin.targetId;
+      } else if (res.returnedMass > 0) {
+        showToast(MODEL.item(d.id).pendingMass > 1e-9
+          ? 'Some condensate dripped back; the rest remains on the lid.'
+          : 'Condensate dripped back into the vessel.');
+      }
     } else if ((d.kind === 'immersion' || d.kind === 'coil') && d.moved) {
       MODEL.dropImmersion(d.id, p.x - d.offsetX, p.y - d.offsetY);
     } else if (d.kind === 'thermometer' && d.moved) {
@@ -2077,6 +2159,19 @@
     } else if (item.kind === 'funnel') {
       const res = MODEL.dropFunnel(item.id, item.x + dx, item.baseY + (dy || 0));
       if (!res.ok && res.message) showToast(res.message);
+    } else if (item.kind === 'lid') {
+      if (!ui.lidKey || ui.lidKey.id !== item.id) ui.lidKey = { id: item.id, x: item.x, y: item.baseY };
+      const x = ui.lidKey.x += dx, y = ui.lidKey.y += dy;
+      const preview = MODEL.previewLidDrop(item.id, x, y);
+      if (preview.valid) {
+        const res = MODEL.dropLid(item.id, x, y);
+        if (res.returnedMass > 0) showToast(item.pendingMass > 1e-9
+          ? 'Some condensate dripped back; the rest remains on the lid.'
+          : 'Condensate dripped back into the vessel.');
+      }
+      else showToast(preview.message);
+      ui.drag = { kind: 'lid', preview: preview, keyboard: true };
+      setTimeout(function () { if (ui.drag && ui.drag.keyboard) ui.drag = null; }, 800);
     } else if (item.kind === 'plate') {
       MODEL.movePlate(item.id, item.x + dx);
     } else if (item.kind === 'balance') {
